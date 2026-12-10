@@ -244,6 +244,18 @@ async function fbMultiSet(updates) {
   }
 }
 
+// Escritura multi-path que SÍ reporta errores (reglas, red) y no queda colgada sin señal.
+// fbMultiSet se traga los errores; para la carga del Picado el admin necesita saber si quedó guardado.
+async function fbUpdateStrict(updates, timeoutMs = 10000) {
+  const db = await getDB();
+  if (!db) throw new Error("Sin conexión a la base de datos");
+  const { ref, update } = await import("firebase/database");
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("TIMEOUT")), timeoutMs); });
+  try { await Promise.race([update(ref(db, "/"), updates), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
 async function fbSubscribe(path, callback) {
   try {
     const db = await getDB();
@@ -272,7 +284,7 @@ function lsSet(key, val) {
 }
 
 // DB paths
-const DB = { players: "grosspi/players", rounds: "grosspi/rounds", hcp2026: "grosspi/hcp2026", pending: "grosspi/pending", roundPhotos: "grosspi/roundPhotos", photoIndex: "grosspi/photoIndex", adminPin: "grosspi/adminPin" };
+const DB = { players: "grosspi/players", rounds: "grosspi/rounds", hcp2026: "grosspi/hcp2026", pending: "grosspi/pending", roundPhotos: "grosspi/roundPhotos", photoIndex: "grosspi/photoIndex", adminPin: "grosspi/adminPin", picado: "grosspi/picado" };
 
 const EMPTY_OBJ = {};
 const EMPTY_ARR = [];
@@ -518,6 +530,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [year, setYear] = useState(2026);
   const [role, setRole] = useState(null); // null = not logged in, "player" | "admin"
+  const [picado, setPicado] = useState({}); // { [año]: edición Copa del Picado }
 
   const isAdmin = role === "admin";
 
@@ -537,7 +550,7 @@ export default function App() {
     if (savedRole) setRole(savedRole);
 
     // Subscribe to Firebase realtime updates
-    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPin;
+    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPin, unsubPicado;
     let firstPlayers = true, firstRounds = true, firstHcp = true;
 
     (async () => {
@@ -588,6 +601,7 @@ export default function App() {
       });
       // Sólo el índice de fotos (ids + peso). Las imágenes se piden por ronda al abrirla.
       unsubIndex = await fbSubscribe(DB.photoIndex, (val) => setPhotoIndex(val || {}));
+      unsubPicado = await fbSubscribe(DB.picado, (val) => setPicado(val && typeof val === "object" ? val : {}));
       unsubPin = await fbSubscribe(DB.adminPin, (val) => {
         // Si Firebase tiene un PIN guardado, usarlo; si no, seguir con el default
         if (val && typeof val === "string") setAdminPin(val);
@@ -610,6 +624,7 @@ export default function App() {
       if (unsubHcp) unsubHcp();
       if (unsubIndex) unsubIndex();
       if (unsubPin) unsubPin();
+      if (unsubPicado) unsubPicado();
     };
   }, []);
 
@@ -637,6 +652,25 @@ export default function App() {
     await fbSet(DB.rounds, forDB);
   }, []);
   const saveHcp2026 = useCallback(async (h) => { setHcp2026(h); await fbSet(DB.hcp2026, h); }, []);
+  // Copa del Picado: updates relativos a grosspi/picado, p.ej. { "2026/scores/p01": {...} }.
+  // Se aplican primero en local (el admin ve la tabla al instante) y luego en Firebase.
+  const savePicado = useCallback(async (updates) => {
+    setPicado(prev => {
+      const next = JSON.parse(JSON.stringify(prev || {}));
+      for (const [path, val] of Object.entries(updates)) {
+        const parts = path.split("/");
+        let o = next;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!o[parts[i]] || typeof o[parts[i]] !== "object") o[parts[i]] = {};
+          o = o[parts[i]];
+        }
+        const last = parts[parts.length - 1];
+        if (val === null) delete o[last]; else o[last] = val;
+      }
+      return next;
+    });
+    await fbUpdateStrict(Object.fromEntries(Object.entries(updates).map(([k, v]) => [`${DB.picado}/${k}`, v])));
+  }, []);
   const saveAdminPin = useCallback(async (newPin) => { setAdminPin(newPin); await fbSet(DB.adminPin, newPin); }, []);
   // Escrituras por hijo: no requieren tener toda la lista en memoria y no pisan
   // solicitudes de otros usuarios (antes se reescribía el nodo completo).
@@ -728,6 +762,7 @@ export default function App() {
     {id:"players",icon:"👥",label:"Jugadores"},
     {id:"stats",icon:"📊",label:"Estadísticas"},
     {id:"compare",icon:"⚔️",label:"Comparar"},
+    {id:"picado",icon:"🍻",label:"Copa del Picado"},
     {id:"manual",icon:"📝",label:"Cargar Ronda"},
     {id:"reglamento",icon:"📜",label:"Reglamento"},
     ...(isAdmin ? [{id:"settings",icon:"⚙️",label:"Config"}] : []),
@@ -811,6 +846,7 @@ export default function App() {
         {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcp2026} />}
         {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} />}
         {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} />}
+        {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcp2026} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
         {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} />}
         {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} />}
         {view==="settings" && !isAdmin && <div style={S.empty}>🔒 Acceso restringido a administradores</div>}
@@ -3938,6 +3974,687 @@ function Reglamento({hcp2026, saveHcp2026, isAdmin}) {
           })}
         </tbody></table></div>
       </div>}
+    </div>
+  );
+}
+
+// ======== COPA DEL PICADO ========
+// Torneo de un día que se juega al cierre de temporada (día de la premiación).
+// Mismo Stableford que la Copa Grosspi, con el último HCP Grosspi disponible de cada jugador.
+// Se guarda aparte (grosspi/picado/{año}) para no tocar el ranking ni el HCP del campeonato.
+// Edición: { year, date, status: "abierta"|"finalizada", scores: { pid: { holes:[18], hcp, card, savedAt } } }
+// holes = golpes por hoyo; 0 = levantó (0 pts). El HCP queda fijo al guardar la tarjeta.
+// Reglamento: gana el mejor neto; los 3 primeros del campeonato no pueden ganar.
+
+const PICADO_TOP_EXCLUIDOS = 3;
+const PICADO_MAX_TARJETA = 4;
+// Desempate en una sola ronda: últimos 9, 6, 3 y último hoyo (mismo criterio en neto y gross)
+const PICADO_COUNTBACK = [9, 6, 3, 1];
+
+function picadoYearRounds(allRounds, year) {
+  return allRounds
+    .filter(r => roundYear(r) === year)
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+}
+
+// Último HCP Grosspi: el que resulta de todas las rondas del año jugadas antes del Picado
+function picadoHcp(pid, year, date, yrRounds, players, hcpData) {
+  if (year >= 2026) return calcDynamicHcp(pid, "__after__" + (date || "9999-12-31"), yrRounds, players, hcpData);
+  return players.find(p => p.id === pid)?.handicap ?? 20;
+}
+
+function picadoResult(holes, hcp) {
+  const h = Number(hcp) || 0;
+  const out = { net: 0, gross: 0, strokes: 0, ida: 0, vuelta: 0, levanto: 0, vacios: 0, netByHole: [], grossByHole: [] };
+  for (let i = 0; i < 18; i++) {
+    const v = holes?.[i];
+    if (v === null || v === undefined || v === "") out.vacios++;
+    if (v === 0) out.levanto++;
+    const s = Number(v) || 0;
+    const n = stablefordNet(s, COURSE.pars[i], h, COURSE.handicapIndex[i]);
+    const g = stablefordGross(s, COURSE.pars[i]);
+    out.netByHole.push(n); out.grossByHole.push(g);
+    out.net += n; out.gross += g; out.strokes += s;
+    if (i < 9) out.ida += s; else out.vuelta += s;
+  }
+  return out;
+}
+
+function picadoCmp(a, b, modo) {
+  const tot = modo === "gross" ? "gross" : "net";
+  const byHole = modo === "gross" ? "grossByHole" : "netByHole";
+  if (a[tot] !== b[tot]) return b[tot] - a[tot];
+  for (const k of PICADO_COUNTBACK) {
+    const sa = a[byHole].slice(18 - k).reduce((s, v) => s + v, 0);
+    const sb = b[byHole].slice(18 - k).reduce((s, v) => s + v, 0);
+    if (sa !== sb) return sb - sa;
+  }
+  return 0;
+}
+
+// Ordena y asigna posición. En neto, los excluidos (top 3 del campeonato) quedan sin posición.
+function picadoTabla(rows, modo) {
+  const sorted = [...rows].sort((a, b) => picadoCmp(a, b, modo));
+  let n = 0, prev = null;
+  return sorted.map(r => {
+    const sinPos = modo === "net" && r.excluido;
+    if (sinPos) return { ...r, pos: null, empate: false };
+    n++;
+    const pos = prev && picadoCmp(prev.r, r, modo) === 0 ? prev.pos : n;
+    if (prev && prev.pos === pos) prev.out.empate = true;
+    const out = { ...r, pos, empate: !!(prev && prev.pos === pos) };
+    prev = { r, pos, out };
+    return out;
+  });
+}
+
+function nombreCorto(name = "") {
+  const parts = name.trim().split(/\s+/);
+  return { nombre: parts[0] || "", apellido: parts.slice(1).join(" ") };
+}
+
+function fmtFecha(d) {
+  if (!d) return "—";
+  const [y, m, dd] = d.split("-");
+  const meses = ["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
+  return `${Number(dd)} ${meses[Number(m) - 1] || ""} ${y}`;
+}
+
+function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear, savePicado }) {
+  const ediciones = useMemo(() =>
+    Object.keys(picado || {}).map(Number).filter(y => y > 2000 && picado[y]).sort((a, b) => b - a)
+  , [picado]);
+  const [selYear, setSelYear] = useState(null);
+  const year = selYear ?? (ediciones.includes(initialYear) ? initialYear : ediciones[0]) ?? null;
+  const ed = year ? picado[year] : null;
+  const [modo, setModo] = useState("board");     // board | carga | nueva
+  const [cargaPids, setCargaPids] = useState(null);
+  const [tabla, setTabla] = useState("net");      // net | gross
+  const [abierto, setAbierto] = useState(null);
+  const [msg, setMsg] = useState(null);
+
+  const yr = useMemo(() => year ? picadoYearRounds(allRounds, year) : [], [allRounds, year]);
+  const top3 = useMemo(() => {
+    if (!year) return [];
+    return computeRankingsFromRounds(players, yr, year, hcp2026)
+      .filter(r => r.tarjetas > 0).slice(0, PICADO_TOP_EXCLUIDOS).map(r => r.id);
+  }, [players, yr, year, hcp2026]);
+  const hcpFor = useCallback((pid) => picadoHcp(pid, year, ed?.date, yr, players, hcp2026), [year, ed?.date, yr, players, hcp2026]);
+
+  const rows = useMemo(() => Object.entries(ed?.scores || {})
+    .filter(([, e]) => e && Array.isArray(e.holes))
+    .map(([pid, e]) => ({
+      pid, name: players.find(p => p.id === pid)?.name || pid,
+      hcp: e.hcp, holes: e.holes, card: e.card, savedAt: e.savedAt,
+      excluido: top3.includes(pid), ...picadoResult(e.holes, e.hcp),
+    })), [ed, players, top3]);
+  const tablaNet = useMemo(() => picadoTabla(rows, "net"), [rows]);
+  const tablaGross = useMemo(() => picadoTabla(rows, "gross"), [rows]);
+  const lider = tablaNet.find(r => r.pos === 1);
+  const liderGross = tablaGross.find(r => r.pos === 1);
+  const finalizada = ed?.status === "finalizada";
+
+  const palmares = useMemo(() => ediciones.map(y => {
+    const e = picado[y];
+    const yrR = picadoYearRounds(allRounds, y);
+    const ex = computeRankingsFromRounds(players, yrR, y, hcp2026).filter(r => r.tarjetas > 0).slice(0, PICADO_TOP_EXCLUIDOS).map(r => r.id);
+    const rs = Object.entries(e?.scores || {}).filter(([, s]) => s && Array.isArray(s.holes))
+      .map(([pid, s]) => ({ pid, name: players.find(p => p.id === pid)?.name || pid, excluido: ex.includes(pid), ...picadoResult(s.holes, s.hcp) }));
+    const campeon = picadoTabla(rs, "net").find(r => r.pos === 1);
+    return { y, date: e?.date, status: e?.status, n: rs.length, campeon };
+  }), [ediciones, picado, allRounds, players, hcp2026]);
+
+  const guardar = async (updates, okText) => {
+    setMsg(null);
+    try { await savePicado(updates); if (okText) setMsg({ type: "ok", text: okText }); }
+    catch (e) { setMsg({ type: "err", text: e.message === "TIMEOUT" ? "Sin confirmación del servidor (¿sin señal?). Quedó en este teléfono; no cierres la app hasta que vuelva la conexión." : "No se pudo guardar: " + e.message }); throw e; }
+  };
+
+  if (modo === "nueva" && isAdmin) {
+    return <PicadoNuevaEdicion ediciones={ediciones} onCancel={() => setModo("board")}
+      onCreate={async (y, d) => {
+        await guardar({ [`${y}/year`]: y, [`${y}/date`]: d, [`${y}/status`]: "abierta" }).catch(() => {});
+        setSelYear(y); setModo("board");
+      }} />;
+  }
+
+  if (modo === "carga" && isAdmin && ed) {
+    return <PicadoCarga year={year} ed={ed} players={players} hcpFor={hcpFor} top3={top3}
+      initialPids={cargaPids} savePicado={savePicado}
+      onExit={() => { setModo("board"); setCargaPids(null); }} />;
+  }
+
+  const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
+  const lista = tabla === "net" ? tablaNet : tablaGross;
+
+  return (
+    <div style={S.view}>
+      <div style={S.hdr}>
+        <h1 style={S.title}>🍻 Copa del Picado</h1>
+        <div style={S.sub}>Un día, una tarjeta. Stableford con el último HCP Grosspi. Gana el mejor neto; los {PICADO_TOP_EXCLUIDOS} primeros del campeonato no pueden ganarla.</div>
+      </div>
+
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14, alignItems: "center" }}>
+        {ediciones.map(y => (
+          <button key={y} style={{ ...S.chip, ...(year === y ? chipOn : {}) }} onClick={() => { setSelYear(y); setAbierto(null); setMsg(null); }}>{y}</button>
+        ))}
+        {isAdmin && <button style={{ ...S.chip, borderStyle: "dashed", color: "#1a472a", fontWeight: 600 }} onClick={() => setModo("nueva")}>＋ Nueva edición</button>}
+      </div>
+
+      {msg && <div style={{ padding: "10px 14px", borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 600,
+        backgroundColor: msg.type === "ok" ? "#f0fdf4" : "#fef2f2", color: msg.type === "ok" ? "#166534" : "#991b1b",
+        border: `1px solid ${msg.type === "ok" ? "#86efac" : "#fca5a5"}` }}>{msg.text}</div>}
+
+      {!ed && (
+        <div style={S.card}>
+          <div style={{ ...S.empty, padding: "36px 12px" }}>
+            {isAdmin ? <>Aún no hay ediciones. <button style={{ ...S.link, fontSize: 14 }} onClick={() => setModo("nueva")}>Crear la primera →</button></>
+              : "La Copa del Picado aún no tiene ediciones."}
+          </div>
+        </div>
+      )}
+
+      {ed && <>
+        <div style={S.grid4}>
+          <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 18 }}>{fmtFecha(ed.date)}</div><div style={S.kpiLbl}>{finalizada ? "Finalizada" : "En juego"}</div></div>
+          <div style={S.kpi}><div style={S.kpiVal}>{rows.length}</div><div style={S.kpiLbl}>Tarjetas cargadas</div></div>
+          <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 16, lineHeight: 1.3 }}>{lider ? lider.name : "—"}</div><div style={S.kpiLbl}>{finalizada ? "🏆 Campeón" : "Líder neto"}{lider ? ` · ${lider.net} pts` : ""}</div></div>
+          <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 16, lineHeight: 1.3 }}>{liderGross ? liderGross.name : "—"}</div><div style={S.kpiLbl}>Mejor gross{liderGross ? ` · ${liderGross.gross} pts` : ""}</div></div>
+        </div>
+
+        {isAdmin && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+            <button disabled={finalizada} style={{ ...S.btn, ...S.btnP, flex: "1 1 220px", padding: "14px 18px", fontSize: 15, opacity: finalizada ? 0.4 : 1 }}
+              onClick={() => { setCargaPids(null); setModo("carga"); }}>📝 Cargar tarjetas</button>
+            <button style={{ ...S.btn, ...S.btnS }} onClick={() => {
+              if (finalizada) guardar({ [`${year}/status`]: "abierta" }, "Edición reabierta").catch(() => {});
+              else if (confirm(`¿Finalizar la Copa del Picado ${year}? ${lider ? `Campeón: ${lider.name} (${lider.net} pts).` : ""}`)) guardar({ [`${year}/status`]: "finalizada" }, "Edición finalizada").catch(() => {});
+            }}>{finalizada ? "↩️ Reabrir" : "🏁 Finalizar"}</button>
+            <label style={{ ...S.btn, ...S.btnS, display: "flex", alignItems: "center", gap: 6 }}>📅
+              <input type="date" value={ed.date || ""} style={{ border: "none", fontSize: 13, background: "transparent" }}
+                onChange={e => e.target.value && guardar({ [`${year}/date`]: e.target.value }).catch(() => {})} />
+            </label>
+          </div>
+        )}
+        {finalizada && isAdmin && <div style={{ fontSize: 12, color: "#6b7280", marginTop: -6, marginBottom: 12 }}>Edición finalizada: reábrela para cargar o corregir tarjetas.</div>}
+
+        <div style={S.card}>
+          <div style={{ ...S.cardHdr, flexWrap: "wrap", gap: 8 }}>
+            <h2 style={{ ...S.cardTitle, margin: 0 }}>Clasificación {year}</h2>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[["net", "Neto"], ["gross", "Gross"]].map(([k, l]) => (
+                <button key={k} style={{ ...S.chip, ...(tabla === k ? chipOn : {}) }} onClick={() => setTabla(k)}>{l}</button>
+              ))}
+            </div>
+          </div>
+          {rows.length === 0 ? <div style={{ ...S.empty, padding: "28px 12px" }}>Todavía no hay tarjetas cargadas.</div> : (
+            <div style={S.tblWrap}><table style={S.tbl}>
+              <thead><tr>
+                <th style={{ ...S.th, width: 36 }}>Pos</th>
+                <th style={{ ...S.th, textAlign: "left" }}>Jugador</th>
+                <th style={S.th}>HCP</th>
+                <th style={S.th}>Golpes</th>
+                <th style={{ ...S.th, color: "#1a472a" }}>{tabla === "net" ? "Neto" : "Gross"}</th>
+              </tr></thead>
+              <tbody>
+                {lista.map(r => (
+                  <React.Fragment key={r.pid}>
+                    <tr style={{ ...S.tr, cursor: "pointer", backgroundColor: abierto === r.pid ? "#f0f7f0" : undefined, opacity: tabla === "net" && r.excluido ? 0.6 : 1 }}
+                      onClick={() => setAbierto(abierto === r.pid ? null : r.pid)}>
+                      <td style={S.td}>
+                        {r.pos == null ? <span style={{ color: "#9ca3af" }}>—</span>
+                          : r.pos <= 3 && !r.empate ? <span style={{ fontSize: 16 }}>{["🥇", "🥈", "🥉"][r.pos - 1]}</span>
+                          : <span style={S.rank}>{r.empate ? "T" : ""}{r.pos}</span>}
+                      </td>
+                      <td style={{ ...S.td, textAlign: "left", fontWeight: 600, whiteSpace: "normal" }}>
+                        {r.name}
+                        {r.excluido && <span title="Top 3 del campeonato: no puede ganar el Picado" style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: "#92400e", backgroundColor: "#fef3c7", borderRadius: 4, padding: "1px 5px", whiteSpace: "nowrap" }}>TOP {PICADO_TOP_EXCLUIDOS} COPA</span>}
+                      </td>
+                      <td style={S.td}>{r.hcp}</td>
+                      <td style={S.td}>{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
+                      <td style={{ ...S.td, fontWeight: 800, color: "#1a472a", fontSize: 15 }}>{tabla === "net" ? r.net : r.gross}</td>
+                    </tr>
+                    {abierto === r.pid && (
+                      <tr><td colSpan={5} style={{ padding: "4px 0 12px" }}>
+                        <PicadoDetalle r={r} year={year} isAdmin={isAdmin} finalizada={finalizada} guardar={guardar}
+                          onCorregir={() => {
+                            const mismos = r.card ? rows.filter(x => x.card === r.card).map(x => x.pid) : [r.pid];
+                            setCargaPids(mismos); setModo("carga");
+                          }} />
+                      </td></tr>
+                    )}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          {rows.length > 0 && (
+            <div style={{ fontSize: 11, color: "#6b7280", marginTop: 10, lineHeight: 1.5 }}>
+              Toca un jugador para ver su tarjeta. Empates: se desempata por los últimos 9, 6, 3 y último hoyo{tabla === "net" ? "; si persiste, T = empate" : ""}.
+              {rows.some(r => r.levanto > 0) && " * levantó en algún hoyo (0 pts)."}
+              {tabla === "net" && top3.length > 0 && ` Top ${PICADO_TOP_EXCLUIDOS} del campeonato ${year}: juegan pero no tienen posición.`}
+            </div>
+          )}
+        </div>
+      </>}
+
+      {palmares.length > 0 && (
+        <div style={S.card}>
+          <h2 style={S.cardTitle}>🏆 Palmarés</h2>
+          {palmares.map(p => (
+            <div key={p.y} style={S.roundRow} onClick={() => { setSelYear(p.y); setAbierto(null); window.scrollTo(0, 0); }}>
+              <div>
+                <div style={{ fontWeight: 700 }}>{p.y}</div>
+                <div style={{ fontSize: 11, color: "#6b7280" }}>{fmtFecha(p.date)} · {p.n} jugadores</div>
+              </div>
+              <div style={{ textAlign: "right" }}>
+                <div style={{ fontWeight: 600 }}>{p.campeon ? p.campeon.name : "—"}</div>
+                <div style={{ fontSize: 11, color: "#6b7280" }}>{p.campeon ? `${p.campeon.net} pts · ${p.status === "finalizada" ? "campeón" : "líder"}` : "sin tarjetas"}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PicadoDetalle({ r, year, isAdmin, finalizada, guardar, onCorregir }) {
+  const [hcpEdit, setHcpEdit] = useState(String(r.hcp ?? ""));
+  const bloque = (desde) => (
+    <table style={{ ...S.tbl, fontSize: 12, tableLayout: "fixed" }}>
+      <tbody>
+        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280", width: 44 }}>Hoyo</td>
+          {COURSE.pars.slice(desde, desde + 9).map((_, i) => <td key={i} style={{ ...S.tdS, fontWeight: 700 }}>{desde + i + 1}</td>)}
+          <td style={{ ...S.tdS, fontWeight: 700, width: 34 }}>{desde ? "IN" : "OUT"}</td></tr>
+        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Par</td>
+          {COURSE.pars.slice(desde, desde + 9).map((p, i) => <td key={i} style={{ ...S.tdS, color: "#6b7280" }}>{p}</td>)}
+          <td style={{ ...S.tdS, color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td></tr>
+        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Golpes</td>
+          {r.holes.slice(desde, desde + 9).map((s, i) => (
+            <td key={i} style={{ ...S.tdS, fontWeight: 700, color: s ? scoreColor(s, COURSE.pars[desde + i]) : "#9ca3af" }}>{s || "–"}</td>
+          ))}
+          <td style={{ ...S.tdS, fontWeight: 700 }}>{desde ? r.vuelta : r.ida}</td></tr>
+        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Neto</td>
+          {r.netByHole.slice(desde, desde + 9).map((n, i) => <td key={i} style={S.tdS}>{n}</td>)}
+          <td style={{ ...S.tdS, fontWeight: 700, color: "#1a472a" }}>{r.netByHole.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td></tr>
+      </tbody>
+    </table>
+  );
+  return (
+    <div style={{ backgroundColor: "#fafbf9", border: "1px solid #e5e7eb", borderRadius: 8, padding: 10 }}>
+      <div style={{ overflowX: "auto" }}>{bloque(0)}<div style={{ height: 8 }} />{bloque(9)}</div>
+      <div style={{ fontSize: 12, color: "#374151", marginTop: 8 }}>
+        <b>{r.strokes}</b> golpes · HCP <b>{r.hcp}</b> · <b>{r.net}</b> pts neto · <b>{r.gross}</b> pts gross
+      </div>
+      {isAdmin && !finalizada && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+          <button style={{ ...S.btn, ...S.btnS, padding: "8px 12px" }} onClick={onCorregir}>✏️ Corregir tarjeta</button>
+          <span style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12 }}>HCP
+            <input inputMode="numeric" value={hcpEdit} onChange={e => setHcpEdit(e.target.value.replace(/[^0-9]/g, ""))}
+              style={{ ...S.input, width: 56, padding: "6px 8px" }} />
+            <button style={{ ...S.btn, ...S.btnS, padding: "8px 10px" }} disabled={hcpEdit === "" || Number(hcpEdit) === r.hcp}
+              onClick={() => guardar({ [`${year}/scores/${r.pid}/hcp`]: Number(hcpEdit) }, `HCP de ${r.name} actualizado a ${hcpEdit}`).catch(() => {})}>Guardar</button>
+          </span>
+          <button style={{ ...S.btn, ...S.btnS, padding: "8px 12px", color: "#b91c1c", marginLeft: "auto" }}
+            onClick={() => confirm(`¿Eliminar la tarjeta de ${r.name} del Picado ${year}?`) && guardar({ [`${year}/scores/${r.pid}`]: null }, `Tarjeta de ${r.name} eliminada`).catch(() => {})}>🗑 Eliminar</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PicadoNuevaEdicion({ ediciones, onCreate, onCancel }) {
+  const hoy = new Date();
+  const iso = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-${String(hoy.getDate()).padStart(2, "0")}`;
+  const defYear = ediciones.includes(hoy.getFullYear()) ? Math.max(...ediciones) + 1 : hoy.getFullYear();
+  const [y, setY] = useState(String(defYear));
+  const [d, setD] = useState(ediciones.includes(hoy.getFullYear()) ? `${defYear}-12-01` : iso);
+  const yn = Number(y);
+  const existe = ediciones.includes(yn);
+  const valido = yn >= 2025 && yn <= 2100 && !existe && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  return (
+    <div style={S.view}>
+      <button style={S.back} onClick={onCancel}>← Volver</button>
+      <div style={S.hdr}><h1 style={S.title}>Nueva edición · Copa del Picado</h1></div>
+      <div style={{ ...S.card, maxWidth: 420 }}>
+        <label style={S.label}>Año</label>
+        <input style={{ ...S.input, marginBottom: 12 }} inputMode="numeric" value={y} onChange={e => setY(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))} />
+        <label style={S.label}>Fecha en que se juega</label>
+        <input style={{ ...S.input, marginBottom: 6 }} type="date" value={d} onChange={e => setD(e.target.value)} />
+        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 14, lineHeight: 1.5 }}>
+          El HCP de cada jugador será el último HCP Grosspi del año, considerando las rondas jugadas antes de esta fecha.
+        </div>
+        {existe && <div style={{ fontSize: 12, color: "#991b1b", marginBottom: 10 }}>Ya existe la edición {yn}.</div>}
+        {valido && d.slice(0, 4) !== y && <div style={{ fontSize: 12, color: "#92400e", marginBottom: 10 }}>Ojo: la fecha no es del año {y}.</div>}
+        <button style={{ ...S.btn, ...S.btnP, width: "100%", padding: "13px 18px", fontSize: 15, opacity: valido ? 1 : 0.4 }}
+          disabled={!valido} onClick={() => onCreate(yn, d)}>Crear Copa del Picado {valido ? yn : ""}</button>
+      </div>
+    </div>
+  );
+}
+
+// ---- Carga rápida de tarjetas (admin, pensado para celular) ----
+// 1) quiénes van en la tarjeta (en el orden de la tarjeta)  2) teclado hoyo a hoyo  3) revisión y guardar
+// El borrador queda en el teléfono por si se bloquea la pantalla o se recarga la página.
+function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado, onExit }) {
+  const draftKey = `grosspi:picadoDraft:${year}`;
+  const vacio = () => Array(18).fill(null);
+  const scoresEd = ed?.scores || {};
+
+  const desdePids = (pids) => ({
+    step: 2, sel: pids,
+    grid: Object.fromEntries(pids.map(pid => [pid, scoresEd[pid]?.holes ? [...scoresEd[pid].holes] : vacio()])),
+    hcps: Object.fromEntries(pids.map(pid => [pid, String(scoresEd[pid]?.hcp ?? hcpFor(pid))])),
+    card: (initialPids && scoresEd[initialPids[0]]?.card) || null,
+  });
+  const [st, setSt] = useState(() => {
+    if (initialPids && initialPids.length) return desdePids(initialPids);
+    const d = lsGet(draftKey, null);
+    if (d && d.sel?.length) return d;
+    return { step: 1, sel: [], grid: {}, hcps: {}, card: null };
+  });
+  const [cur, setCur] = useState({ p: 0, h: 0 });
+  const [orden, setOrden] = useState("jugador");   // jugador: fila por fila como la tarjeta | hoyo: hoyo a hoyo
+  const [q, setQ] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [aviso, setAviso] = useState(null);
+  const [ultimo, setUltimo] = useState(null);       // nombres de la última tarjeta guardada
+
+  const { step, sel, grid, hcps } = st;
+  useEffect(() => { if (st.step < 4 && st.sel.length) lsSet(draftKey, st); }, [st, draftKey]);
+  const nameOf = (pid) => players.find(p => p.id === pid)?.name || pid;
+  const cargados = Object.keys(scoresEd).length;
+
+  const reset = () => { lsSet(draftKey, null); setSt({ step: 1, sel: [], grid: {}, hcps: {}, card: null }); setCur({ p: 0, h: 0 }); setQ(""); setAviso(null); };
+  const salir = () => {
+    const sucio = step >= 2 && sel.some(pid => (grid[pid] || []).some((v, i) => v !== (scoresEd[pid]?.holes?.[i] ?? null)));
+    if (sucio && !confirm("Hay scores sin guardar en esta tarjeta. ¿Salir igual? (se pierden)")) return;
+    lsSet(draftKey, null); onExit();
+  };
+
+  const toggle = (pid) => setSt(s => {
+    if (s.sel.includes(pid)) {
+      const { [pid]: _g, ...grid } = s.grid; const { [pid]: _h, ...hcps } = s.hcps;
+      return { ...s, sel: s.sel.filter(x => x !== pid), grid, hcps };
+    }
+    if (s.sel.length >= PICADO_MAX_TARJETA) return s;
+    return { ...s, sel: [...s.sel, pid],
+      grid: { ...s.grid, [pid]: scoresEd[pid]?.holes ? [...scoresEd[pid].holes] : vacio() },
+      hcps: { ...s.hcps, [pid]: String(scoresEd[pid]?.hcp ?? hcpFor(pid)) } };
+  });
+
+  // ---- teclado ----
+  const n = sel.length;
+  const avanzar = (c) => {
+    if (orden === "jugador") return c.h < 17 ? { p: c.p, h: c.h + 1 } : c.p < n - 1 ? { p: c.p + 1, h: 0 } : c;
+    return c.p < n - 1 ? { p: c.p + 1, h: c.h } : c.h < 17 ? { p: 0, h: c.h + 1 } : c;
+  };
+  const retroceder = (c) => {
+    if (orden === "jugador") return c.h > 0 ? { p: c.p, h: c.h - 1 } : c.p > 0 ? { p: c.p - 1, h: 17 } : c;
+    return c.p > 0 ? { p: c.p - 1, h: c.h } : c.h > 0 ? { p: n - 1, h: c.h - 1 } : c;
+  };
+  const setCell = (c, v) => setSt(s => {
+    const pid = s.sel[c.p]; if (!pid) return s;
+    const row = [...(s.grid[pid] || vacio())]; row[c.h] = v;
+    return { ...s, grid: { ...s.grid, [pid]: row } };
+  });
+  const tecla = (k) => {
+    if (k === "<") return setCur(retroceder);
+    if (k === ">") return setCur(avanzar);
+    if (k === "del") {
+      const pid = sel[cur.p];
+      const v = grid[pid]?.[cur.h];
+      if (v === null || v === undefined) { const b = retroceder(cur); setCell(b, null); setCur(b); }
+      else setCell(cur, null);
+      return;
+    }
+    setCell(cur, k); setCur(avanzar(cur));
+  };
+  useEffect(() => {
+    if (step !== 2) return;
+    const onKey = (e) => {
+      if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+      if (/^[1-9]$/.test(e.key)) { e.preventDefault(); tecla(Number(e.key)); }
+      else if (e.key === "0" || e.key === "-") { e.preventDefault(); tecla(0); }
+      else if (e.key === "Backspace") { e.preventDefault(); tecla("del"); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); tecla(">"); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); tecla("<"); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const resultados = sel.map(pid => ({ pid, name: nameOf(pid), hcp: hcps[pid], ...picadoResult(grid[pid], hcps[pid]) }));
+  const completos = resultados.every(r => r.vacios === 0);
+
+  const guardarTarjeta = async () => {
+    if (!completos) return;
+    if (sel.some(pid => hcps[pid] === "" || isNaN(Number(hcps[pid])))) { setAviso("Falta el HCP de algún jugador."); return; }
+    setSaving(true); setAviso(null);
+    const card = st.card || "c" + Date.now();
+    const now = new Date().toISOString();
+    const updates = {};
+    sel.forEach(pid => { updates[`${year}/scores/${pid}`] = { holes: grid[pid].map(v => Number(v) || 0), hcp: Number(hcps[pid]), card, savedAt: now }; });
+    const nombres = sel.map(nameOf);
+    try {
+      await savePicado(updates);
+      setUltimo({ nombres, ok: true });
+    } catch (e) {
+      if (e.message !== "TIMEOUT") {
+        // Error real (reglas/permiso): no se pierde nada, el borrador sigue en el teléfono
+        setAviso("No se pudo guardar: " + e.message + ". Intenta de nuevo.");
+        setSaving(false);
+        return;
+      }
+      setUltimo({ nombres, ok: false, err: "Sin confirmación del servidor (¿sin señal?). Quedó en este teléfono y se sincroniza sola al volver la conexión: no cierres la app." });
+    }
+    lsSet(draftKey, null);
+    setSaving(false);
+    setSt(s => ({ ...s, step: 4 }));
+    window.scrollTo(0, 0);
+  };
+
+  const encabezado = (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
+      <div>
+        <div style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", letterSpacing: "0.04em" }}>COPA DEL PICADO {year} · {cargados} CARGADOS</div>
+        <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f" }}>
+          {step === 1 ? "¿Quiénes van en la tarjeta?" : step === 2 ? "Scores" : step === 3 ? "Revisar y guardar" : "Tarjeta guardada"}
+        </div>
+      </div>
+      <button style={{ ...S.btn, ...S.btnS, padding: "8px 12px" }} onClick={step === 4 ? () => { reset(); onExit(); } : salir}>✕ Salir</button>
+    </div>
+  );
+
+  // ===== PASO 1: jugadores =====
+  if (step === 1) {
+    const filtro = q.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    const lista = [...players].sort((a, b) => a.name.localeCompare(b.name, "es"))
+      .filter(p => !filtro || p.name.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(filtro));
+    return (
+      <div style={{ ...S.view, maxWidth: 560 }}>
+        {encabezado}
+        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 10 }}>Márcalos en el orden en que aparecen en la tarjeta (máx. {PICADO_MAX_TARJETA}).</div>
+        <input style={{ ...S.input, marginBottom: 10, padding: "11px 12px" }} placeholder="🔍 Buscar jugador" value={q} onChange={e => setQ(e.target.value)} />
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 90 }}>
+          {lista.map(p => {
+            const i = sel.indexOf(p.id);
+            const ya = !!scoresEd[p.id];
+            const lleno = i < 0 && sel.length >= PICADO_MAX_TARJETA;
+            return (
+              <button key={p.id} onClick={() => toggle(p.id)} disabled={lleno}
+                style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 50, padding: "8px 12px", borderRadius: 10, textAlign: "left", cursor: "pointer",
+                  border: i >= 0 ? "2px solid #1a472a" : "1px solid #e5e7eb", backgroundColor: i >= 0 ? "#f0f7f0" : "#fff", opacity: lleno ? 0.45 : 1 }}>
+                <span style={{ width: 28, height: 28, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 13,
+                  backgroundColor: i >= 0 ? "#1a472a" : "#f3f4f6", color: i >= 0 ? "#fff" : "#9ca3af" }}>{i >= 0 ? i + 1 : ""}</span>
+                <span style={{ flex: 1, fontSize: 15, fontWeight: 600, color: "#1a2e1a" }}>
+                  {p.name}
+                  {top3.includes(p.id) && <span style={{ marginLeft: 6, fontSize: 10, color: "#92400e" }}>TOP {PICADO_TOP_EXCLUIDOS}</span>}
+                </span>
+                <span style={{ fontSize: 12, color: "#6b7280" }}>HCP {scoresEd[p.id]?.hcp ?? hcpFor(p.id)}</span>
+                {ya && <span style={{ fontSize: 10, fontWeight: 700, color: "#166534", backgroundColor: "#dcfce7", borderRadius: 4, padding: "2px 6px" }}>✓ CARGADO</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ position: "sticky", bottom: 0, padding: "10px 0 12px", background: "linear-gradient(transparent, #f5f7f3 30%)" }}>
+          {sel.some(pid => scoresEd[pid]) && <div style={{ fontSize: 12, color: "#92400e", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: "7px 10px", marginBottom: 8 }}>
+            {sel.filter(pid => scoresEd[pid]).map(nameOf).join(", ")} ya {sel.filter(pid => scoresEd[pid]).length > 1 ? "tienen" : "tiene"} tarjeta: se corrige la existente.</div>}
+          <button style={{ ...S.btn, ...S.btnP, width: "100%", padding: "15px 18px", fontSize: 16, opacity: sel.length ? 1 : 0.4 }} disabled={!sel.length}
+            onClick={() => { setSt(s => ({ ...s, step: 2 })); setCur({ p: 0, h: 0 }); window.scrollTo(0, 0); }}>
+            Ingresar scores ({sel.length}) →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ===== PASO 2: teclado =====
+  if (step === 2) {
+    const bloque = (desde) => (
+      <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", marginBottom: 8, backgroundColor: "#fff", borderRadius: 8, overflow: "hidden" }}>
+        <colgroup><col style={{ width: "19%" }} />{Array.from({ length: 9 }, (_, i) => <col key={i} />)}<col style={{ width: "11%" }} /></colgroup>
+        <tbody>
+          <tr style={{ backgroundColor: "#1a2e1a", color: "#fff" }}>
+            <td style={{ fontSize: 10, padding: "4px 4px", fontWeight: 700 }}>{desde ? "VUELTA" : "IDA"}</td>
+            {Array.from({ length: 9 }, (_, i) => <td key={i} style={{ fontSize: 12, fontWeight: 700, textAlign: "center", padding: "4px 0" }}>{desde + i + 1}</td>)}
+            <td style={{ fontSize: 10, fontWeight: 700, textAlign: "center" }}>{desde ? "IN" : "OUT"}</td>
+          </tr>
+          <tr style={{ backgroundColor: "#f3f4f6" }}>
+            <td style={{ fontSize: 10, padding: "2px 4px", color: "#6b7280" }}>Par</td>
+            {COURSE.pars.slice(desde, desde + 9).map((p, i) => <td key={i} style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{p}</td>)}
+            <td style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
+          </tr>
+          {sel.map((pid, pi) => {
+            const row = grid[pid] || vacio();
+            const parte = row.slice(desde, desde + 9);
+            const completo = parte.every(v => v !== null && v !== undefined);
+            const suma = parte.reduce((a, v) => a + (Number(v) || 0), 0);
+            const { nombre, apellido } = nombreCorto(nameOf(pid));
+            return (
+              <tr key={pid} style={{ borderTop: "1px solid #e5e7eb", backgroundColor: cur.p === pi ? "#f0f7f0" : "#fff" }}>
+                <td style={{ padding: "3px 4px", overflow: "hidden" }} onClick={() => setCur({ p: pi, h: desde })}>
+                  <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombre}</div>
+                  <div style={{ fontSize: 9, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
+                </td>
+                {parte.map((v, i) => {
+                  const h = desde + i;
+                  const activo = cur.p === pi && cur.h === h;
+                  return (
+                    <td key={i} onClick={() => setCur({ p: pi, h })}
+                      style={{ textAlign: "center", height: 40, cursor: "pointer", padding: 0,
+                        fontSize: 16, fontWeight: 800, color: v === 0 ? "#9ca3af" : v ? scoreColor(v, COURSE.pars[h]) : "#d1d5db",
+                        outline: activo ? "3px solid #1a472a" : "none", outlineOffset: -3,
+                        backgroundColor: activo ? "#dcfce7" : undefined, borderLeft: "1px solid #f3f4f6" }}>
+                      {v === 0 ? "–" : v ?? "·"}
+                    </td>
+                  );
+                })}
+                <td style={{ textAlign: "center", fontSize: 13, fontWeight: 800, color: completo ? "#0f1f0f" : "#9ca3af", borderLeft: "1px solid #e5e7eb" }}>{suma || ""}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    );
+    const kb = { height: 50, borderRadius: 10, border: "1px solid #d1d5db", backgroundColor: "#fff", fontSize: 20, fontWeight: 700, color: "#1a2e1a", cursor: "pointer", touchAction: "manipulation" };
+    const pidAct = sel[cur.p];
+    return (
+      <div style={{ ...S.view, maxWidth: 560 }}>
+        {encabezado}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 }}>
+          <div style={{ fontSize: 12, color: "#374151" }}>
+            <b>{nameOf(pidAct)}</b> · hoyo <b>{cur.h + 1}</b> (par {COURSE.pars[cur.h]})
+          </div>
+          <div style={{ display: "flex", gap: 4 }}>
+            {[["jugador", "Por jugador"], ["hoyo", "Por hoyo"]].map(([k, l]) => (
+              <button key={k} onClick={() => setOrden(k)} style={{ ...S.chip, padding: "4px 9px", fontSize: 11, ...(orden === k ? { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" } : {}) }}>{l}</button>
+            ))}
+          </div>
+        </div>
+        {bloque(0)}
+        {bloque(9)}
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, margin: "4px 0 10px" }}>
+          {resultados.map((r, i) => (
+            <div key={r.pid} onClick={() => setCur({ p: i, h: cur.h })} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, padding: "4px 8px", borderRadius: 6, backgroundColor: cur.p === i ? "#f0f7f0" : "transparent" }}>
+              <span><b>{i + 1}. {r.name}</b> · HCP {r.hcp}</span>
+              <span>{r.strokes || 0} golpes · <b style={{ color: "#1a472a" }}>{r.net} pts</b>{r.vacios ? <span style={{ color: "#9ca3af" }}> · faltan {r.vacios}</span> : " ✓"}</span>
+            </div>
+          ))}
+        </div>
+        <div style={{ position: "sticky", bottom: 0, backgroundColor: "#f5f7f3", padding: "8px 0 10px", borderTop: "1px solid #e5e7eb", zIndex: 5 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} onClick={() => tecla(k)}>{k}</button>)}
+            <button style={kb} onClick={() => tecla(11)}>11</button>
+            <button style={kb} onClick={() => tecla(12)}>12</button>
+            <button style={{ ...kb, fontSize: 12, color: "#6b7280" }} onClick={() => tecla(0)}>Levantó</button>
+            <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla("<")}>◀</button>
+            <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla(">")}>▶</button>
+          </div>
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <button style={{ ...kb, flex: "0 0 30%", fontSize: 15 }} onClick={() => tecla("del")}>⌫ Borrar</button>
+            <button style={{ ...kb, flex: 1, fontSize: 15, backgroundColor: completos ? "#1a472a" : "#fff", color: completos ? "#fff" : "#374151" }}
+              onClick={() => { setSt(s => ({ ...s, step: 3 })); window.scrollTo(0, 0); }}>Revisar →</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===== PASO 3: revisión =====
+  if (step === 3) {
+    return (
+      <div style={{ ...S.view, maxWidth: 560 }}>
+        {encabezado}
+        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 10 }}>Compara IDA / VUELTA / TOTAL con lo que dice la tarjeta física.</div>
+        {resultados.map(r => {
+          const ya = !!scoresEd[r.pid];
+          return (
+            <div key={r.pid} style={{ ...S.card, padding: 12, borderColor: r.vacios ? "#fca5a5" : "#e5e7eb" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{r.name}</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>HCP
+                  <input inputMode="numeric" value={hcps[r.pid] ?? ""} style={{ ...S.input, width: 54, padding: "6px 8px", textAlign: "center" }}
+                    onChange={e => { const v = e.target.value.replace(/[^0-9]/g, ""); setSt(s => ({ ...s, hcps: { ...s.hcps, [r.pid]: v } })); }} />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 4, marginTop: 10, textAlign: "center" }}>
+                {[["Ida", r.ida], ["Vuelta", r.vuelta], ["Total", r.strokes], ["Neto", r.net], ["Gross", r.gross]].map(([l, v], i) => (
+                  <div key={l} style={{ backgroundColor: i === 3 ? "#f0f7f0" : "#f9fafb", borderRadius: 6, padding: "6px 2px" }}>
+                    <div style={{ fontSize: 17, fontWeight: 800, color: i === 3 ? "#1a472a" : "#0f1f0f" }}>{v}</div>
+                    <div style={{ fontSize: 9, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.04em" }}>{l}</div>
+                  </div>
+                ))}
+              </div>
+              {r.vacios > 0 && <div style={{ fontSize: 12, color: "#991b1b", marginTop: 8 }}>Faltan {r.vacios} hoyo{r.vacios > 1 ? "s" : ""}. Usa "Levantó" si no terminó un hoyo.</div>}
+              {r.levanto > 0 && <div style={{ fontSize: 12, color: "#6b7280", marginTop: 6 }}>Levantó en {r.levanto} hoyo{r.levanto > 1 ? "s" : ""} (0 pts).</div>}
+              {String(hcps[r.pid]) !== String(scoresEd[r.pid]?.hcp ?? hcpFor(r.pid)) && <div style={{ fontSize: 12, color: "#92400e", marginTop: 6 }}>HCP modificado a mano (último HCP Grosspi: {hcpFor(r.pid)}).</div>}
+              {ya && <div style={{ fontSize: 12, color: "#92400e", marginTop: 6 }}>Reemplaza la tarjeta ya cargada ({scoresEd[r.pid].hcp != null ? `${picadoResult(scoresEd[r.pid].holes, scoresEd[r.pid].hcp).net} pts` : ""}).</div>}
+            </div>
+          );
+        })}
+        {aviso && <div style={{ fontSize: 13, color: "#991b1b", fontWeight: 600, marginBottom: 8 }}>{aviso}</div>}
+        <div style={{ display: "flex", gap: 10, position: "sticky", bottom: 0, padding: "10px 0 12px", backgroundColor: "#f5f7f3" }}>
+          <button style={{ ...S.btn, ...S.btnS, padding: "14px 18px", fontSize: 14 }} onClick={() => setSt(s => ({ ...s, step: 2 }))}>← Corregir</button>
+          <button style={{ ...S.btn, ...S.btnP, flex: 1, padding: "14px 18px", fontSize: 16, opacity: completos && !saving ? 1 : 0.4 }}
+            disabled={!completos || saving} onClick={guardarTarjeta}>{saving ? "Guardando…" : "💾 Guardar tarjeta"}</button>
+        </div>
+      </div>
+    );
+  }
+
+  // ===== PASO 4: guardada =====
+  return (
+    <div style={{ ...S.view, maxWidth: 560 }}>
+      {encabezado}
+      <div style={{ ...S.card, textAlign: "center", padding: 24, borderColor: ultimo?.ok ? "#86efac" : "#fde68a", backgroundColor: ultimo?.ok ? "#f0fdf4" : "#fffbeb" }}>
+        <div style={{ fontSize: 34 }}>{ultimo?.ok ? "✅" : "⚠️"}</div>
+        <div style={{ fontWeight: 700, fontSize: 15, marginTop: 6 }}>{ultimo?.nombres?.join(" · ")}</div>
+        <div style={{ fontSize: 13, color: ultimo?.ok ? "#166534" : "#92400e", marginTop: 6 }}>{ultimo?.ok ? `Guardada. Van ${cargados} tarjetas en el Picado ${year}.` : ultimo?.err}</div>
+      </div>
+      <button style={{ ...S.btn, ...S.btnP, width: "100%", padding: "16px 18px", fontSize: 16, marginBottom: 8 }} onClick={reset}>➕ Cargar siguiente tarjeta</button>
+      <button style={{ ...S.btn, ...S.btnS, width: "100%", padding: "13px 18px", fontSize: 14 }} onClick={() => { reset(); onExit(); }}>Ver clasificación</button>
     </div>
   );
 }
