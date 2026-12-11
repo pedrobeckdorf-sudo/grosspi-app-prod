@@ -200,11 +200,11 @@ function stablefordGross(strokes, par) {
 function scoreColor(strokes, par) {
   if (!strokes) return "#64748b";
   const d = strokes - par;
-  if (d <= -2) return "#a16207";
-  if (d === -1) return "#15803d";
-  if (d === 0) return "#475569";
-  if (d === 1) return "#1d4ed8";
-  return "#dc2626";
+  if (d <= -2) return "#8a6508";
+  if (d === -1) return "#1f6f43";
+  if (d === 0) return "#1f2937";
+  if (d === 1) return "#2f5f9e";
+  return "#9b2c2c";
 }
 
 function scoreLabel(strokes, par) {
@@ -249,6 +249,20 @@ async function fbGet(path, fallback = null) {
     const snap = await get(ref(db, path));
     return snap.exists() ? snap.val() : fallback;
   } catch (e) { console.error("fbGet:", e); return fallback; }
+}
+
+// Lectura que SÍ avisa si falla (sin red, reglas, tiempo agotado). fbGet devuelve el valor por
+// defecto en silencio; para verificar el PIN eso equivalía a aceptar el PIN de fábrica sin conexión.
+async function fbGetStrict(path, timeoutMs = 8000) {
+  const db = await getDB();
+  if (!db) throw new Error("Sin conexión a la base de datos");
+  const { ref, get } = await import("firebase/database");
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("TIMEOUT")), timeoutMs); });
+  try {
+    const snap = await Promise.race([get(ref(db, path)), timeout]);
+    return snap.exists() ? snap.val() : null;
+  } finally { clearTimeout(timer); }
 }
 
 async function fbSet(path, value) {
@@ -432,64 +446,76 @@ function LoginScreen({ onLogin }) {
   const [mode, setMode] = useState(null); // null | "admin"
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
+  const [verificando, setVerificando] = useState(false);
 
-  // El PIN se consulta recién al ingresar: antes la app lo descargaba en todos los teléfonos al abrir
+  // El PIN se consulta recién al ingresar. Si no se puede leer (sin conexión), no se deja entrar:
+  // el PIN de fábrica sólo vale cuando la base responde y no tiene ninguno guardado.
   const handleAdmin = async () => {
-    const real = await fbGet(DB.adminPin, null);
-    if (pin === (typeof real === "string" && real ? real : ADMIN_PIN_DEFAULT)) {
-      onLogin("admin");
-    } else {
-      setError("PIN incorrecto");
-      setPin("");
+    if (verificando || !pin) return;
+    setVerificando(true);
+    try {
+      const real = await fbGetStrict(DB.adminPin);
+      if (pin === (typeof real === "string" && real ? real : ADMIN_PIN_DEFAULT)) {
+        onLogin("admin");
+      } else {
+        setError("PIN incorrecto");
+        setPin("");
+      }
+    } catch {
+      setError("No se pudo verificar el PIN. Revisa la conexión e intenta de nuevo.");
+    } finally {
+      setVerificando(false);
     }
   };
 
+  const btnGrande = {padding:"16px 24px",minHeight:58,borderRadius:12,fontWeight:700,fontSize:18,cursor:"pointer"};
   return (
     <div style={{
       display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center",
       minHeight:"100vh", backgroundColor:"#f5f7f3", fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif",
       padding:24
     }}>
-      <img src={LOGO_SRC} alt="Grosspi" style={{width:110,borderRadius:14,marginBottom:24,boxShadow:"0 4px 16px rgba(0,0,0,0.12)"}} />
-      <h1 style={{fontSize:22,fontWeight:800,color:"#1a472a",margin:"0 0 4px",letterSpacing:"-0.03em"}}>Copa Grosspi</h1>
-      <p style={{fontSize:13,color:"#6b7280",marginBottom:32}}>Las Lomas de La Dehesa</p>
+      <img src={LOGO_SRC} alt="Grosspi" style={{width:120,borderRadius:14,marginBottom:24,boxShadow:"0 4px 16px rgba(0,0,0,0.12)"}} />
+      <h1 style={{fontSize:28,fontWeight:800,color:"#1a472a",margin:"0 0 4px",letterSpacing:"-0.03em"}}>Copa Grosspi</h1>
+      <p style={{fontSize:16,color:"#4b5563",marginBottom:32}}>Las Lomas de La Dehesa</p>
 
       {!mode ? (
-        <div style={{display:"flex",flexDirection:"column",gap:12,width:"100%",maxWidth:280}}>
+        <div style={{display:"flex",flexDirection:"column",gap:14,width:"100%",maxWidth:320}}>
           <button
-            style={{padding:"14px 24px",borderRadius:10,border:"none",backgroundColor:"#1a472a",color:"#fff",fontWeight:700,fontSize:15,cursor:"pointer"}}
+            style={{...btnGrande,border:"none",backgroundColor:"#1a472a",color:"#fff"}}
             onClick={() => onLogin("player")}
           >
-            ⛳ Entrar como Jugador
+            Entrar como jugador
           </button>
           <button
-            style={{padding:"14px 24px",borderRadius:10,border:"1px solid #d1d5db",backgroundColor:"#fff",color:"#374151",fontWeight:600,fontSize:15,cursor:"pointer"}}
+            style={{...btnGrande,border:"1px solid #9ca3af",backgroundColor:"#fff",color:"#1f2937",fontWeight:600}}
             onClick={() => setMode("admin")}
           >
-            🔐 Entrar como Admin
+            Entrar como administrador
           </button>
         </div>
       ) : (
-        <div style={{display:"flex",flexDirection:"column",gap:12,width:"100%",maxWidth:280}}>
-          <p style={{textAlign:"center",fontWeight:600,color:"#1a472a",margin:0}}>PIN de administrador</p>
+        <div style={{display:"flex",flexDirection:"column",gap:12,width:"100%",maxWidth:320}}>
+          <label htmlFor="pin-admin" style={{textAlign:"center",fontWeight:700,fontSize:17,color:"#1a472a",margin:0}}>PIN de administrador</label>
           <input
+            id="pin-admin"
             type="password"
-            placeholder="Ingresa el PIN..."
+            placeholder="Ingresa el PIN"
             value={pin}
             onChange={e => { setPin(e.target.value); setError(""); }}
             onKeyDown={e => e.key === "Enter" && handleAdmin()}
             autoFocus
-            style={{padding:"10px 14px",borderRadius:8,border:"1px solid #d1d5db",fontSize:14,outline:"none",textAlign:"center",letterSpacing:"0.2em"}}
+            style={{padding:"12px 14px",minHeight:54,borderRadius:10,border:"1px solid #9ca3af",fontSize:18,outline:"none",textAlign:"center",letterSpacing:"0.2em"}}
           />
-          {error && <p style={{color:"#ef4444",fontSize:12,textAlign:"center",margin:0}}>{error}</p>}
+          {error && <p role="alert" style={{color:"#9b2c2c",fontSize:16,fontWeight:600,textAlign:"center",margin:0}}>{error}</p>}
           <button
-            style={{padding:"12px 24px",borderRadius:10,border:"none",backgroundColor:"#1a472a",color:"#fff",fontWeight:700,fontSize:14,cursor:"pointer"}}
-            onClick={handleAdmin}
+            style={{...btnGrande,border:"none",backgroundColor:"#1a472a",color:"#fff",opacity:verificando?0.6:1}}
+            onClick={handleAdmin} disabled={verificando}
           >
-            Ingresar
+            {verificando ? "Verificando…" : "Ingresar"}
           </button>
           <button
-            style={{padding:"8px",border:"none",backgroundColor:"transparent",color:"#6b7280",fontSize:13,cursor:"pointer"}}
+            style={{padding:"12px",minHeight:48,border:"none",backgroundColor:"transparent",color:"#374151",fontSize:16,fontWeight:600,cursor:"pointer"}}
             onClick={() => { setMode(null); setPin(""); setError(""); }}
           >
             ← Volver
@@ -590,13 +616,16 @@ export default function App() {
   const [histLoaded, setHistLoaded] = useState(false);
   const [adminPin, setAdminPin] = useState(ADMIN_PIN_DEFAULT);
   const [view, setView] = useState("dashboard");
+  // Pestaña de la barra inferior a la que pertenece la pantalla actual (una ficha conserva la de origen)
+  const [raiz, setRaiz] = useState("dashboard");
+  const raizRef = useRef("dashboard");
   const [selPlayer, setSelPlayer] = useState(null);
   const [selRound, setSelRound] = useState(null);
   const [cmpIds, setCmpIds] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Tamaño de letra elegido en este teléfono (normal | grande)
-  const [letra, setLetraState] = useState(() => lsGet("grosspi:letra", "normal"));
+  const [letra, setLetraState] = useState(() => lsGet("grosspi:letra", "grande"));
   const setLetra = (v) => { setLetraState(v); lsSet("grosspi:letra", v); };
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -620,6 +649,7 @@ export default function App() {
     setRole(null);
     lsSet(LS.role, null);
     setView("dashboard");
+    setRaiz("dashboard"); raizRef.current = "dashboard";
     setMenuOpen(false);
   };
 
@@ -808,7 +838,9 @@ export default function App() {
     if (extra.pid) setSelPlayer(extra.pid);
     if (extra.rid) setSelRound(extra.rid);
     setView(v);
-    const st = { view: v, pid: extra.pid ?? selPlayer, rid: extra.rid ?? selRound };
+    const rz = raizDe(v, raizRef.current);
+    raizRef.current = rz; setRaiz(rz);
+    const st = { view: v, pid: extra.pid ?? selPlayer, rid: extra.rid ?? selRound, raiz: rz };
     estadoRef.current = st;
     try {
       if (menuRef.current && leerHs(window.history.state)?.menu) window.history.replaceState(hs(st), "");
@@ -839,7 +871,9 @@ export default function App() {
         setView(st.view);
         if (st.pid) setSelPlayer(st.pid);
         if (st.rid) setSelRound(st.rid);
-        estadoRef.current = { view: st.view, pid: st.pid, rid: st.rid };
+        const rz = st.raiz || raizDe(st.view, "dashboard");
+        raizRef.current = rz; setRaiz(rz);
+        estadoRef.current = { view: st.view, pid: st.pid, rid: st.rid, raiz: rz };
       }
       if (!st.menu) window.scrollTo(0, 0);
     };
@@ -966,85 +1000,64 @@ export default function App() {
   if (!role) return <LoginScreen onLogin={handleLogin} />;
 
   const navItems = [
-    {id:"dashboard",icon:"⌂",label:"Inicio"},
-    {id:"ranking",icon:"🏆",label:"Ranking"},
-    {id:"rounds",icon:"📅",label:"Rondas"},
-    {id:"players",icon:"👥",label:"Jugadores"},
-    {id:"stats",icon:"📊",label:"Estadísticas"},
-    {id:"compare",icon:"⚔️",label:"Comparar"},
-    {id:"picado",icon:"🍻",label:"Copa del Picado"},
-    {id:"manual",icon:"📝",label:isAdmin ? "Cargar Ronda" : "Enviar tarjeta"},
-    {id:"reglamento",icon:"📜",label:"Reglamento"},
-    ...(isAdmin ? [{id:"settings",icon:"⚙️",label:"Config"}] : []),
+    {id:"dashboard",icon:"inicio",label:"Inicio"},
+    {id:"ranking",icon:"ranking",label:"Ranking"},
+    {id:"rounds",icon:"rondas",label:"Rondas"},
+    {id:"players",icon:"jugadores",label:"Jugadores"},
+    {id:"stats",icon:"estadisticas",label:"Estadísticas"},
+    {id:"compare",icon:"comparar",label:"Comparar"},
+    {id:"picado",icon:"picado",label:"Copa del Picado"},
+    {id:"manual",icon:"tarjeta",label:isAdmin ? "Cargar ronda" : "Enviar tarjeta"},
+    {id:"reglamento",icon:"reglamento",label:"Reglamento"},
+    ...(isAdmin ? [{id:"settings",icon:"config",label:"Configuración"}] : []),
   ];
+  // Celular: en las pestañas se ve la marca; en el resto, un único botón "Volver"
+  const enRaiz = TABS_RAIZ.includes(view);
+  // El año de arriba no aplica donde la pantalla trae su propio filtro o no depende de la temporada
+  const sinAnio = ["mas", "manual", "stats", "picado", "settings"].includes(view);
+  const volver = () => { if (window.history.length > 1) window.history.back(); else nav(raiz); };
 
   return (
     <div style={S.app}>
-      {/* Celular: barra superior con el año, barra inferior y botón de tarjeta */}
-      <div className="grosspi-topbar" style={{position:"fixed",top:0,left:0,right:0,height:54,zIndex:940,backgroundColor:"#1a2e1a",color:"#fff",alignItems:"center",gap:10,padding:"0 12px"}}>
-        {["player-detail","round-detail"].includes(view) ? (
-          <button onClick={() => window.history.length > 1 ? window.history.back() : nav(view === "round-detail" ? "rounds" : "ranking")} aria-label="Volver"
-            style={{width:36,height:36,borderRadius:8,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#fff",fontSize:18,cursor:"pointer"}}>←</button>
+      {/* Celular: barra superior (marca o Volver + año) y barra inferior de pestañas */}
+      <div className="grosspi-topbar" style={{position:"fixed",top:0,left:0,right:0,height:58,zIndex:940,backgroundColor:"#1a2e1a",color:"#fff",alignItems:"center",gap:10,padding:"0 10px"}}>
+        {!enRaiz ? (
+          <button onClick={volver} aria-label="Volver a la pantalla anterior"
+            style={{display:"flex",alignItems:"center",gap:2,minHeight:44,padding:"0 16px 0 8px",borderRadius:22,border:"1px solid #4a7a4a",backgroundColor:"#2d4a2d",color:"#fff",fontSize:17,fontWeight:700,cursor:"pointer"}}>
+            <Icono n="volver" size={24} sw={2.4} />Volver
+          </button>
         ) : (
-          <img src={LOGO_SRC} alt="" onClick={() => nav("dashboard")} style={{width:32,height:32,borderRadius:7,objectFit:"cover",cursor:"pointer"}} />
+          <img src={LOGO_SRC} alt="" onClick={() => nav("dashboard")} style={{width:38,height:38,borderRadius:8,objectFit:"cover",cursor:"pointer"}} />
         )}
-        <b style={{flex:1,fontSize:16}}>Copa Grosspi</b>
-        <select value={year} onChange={e=>setYear(Number(e.target.value))} aria-label="Año"
-          style={{backgroundColor:"#2d4a2d",color:"#fff",border:"1px solid #4a7a4a",borderRadius:18,padding:"7px 12px",fontSize:16,fontWeight:700,minHeight:40}}>
-          {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
-        </select>
+        <b style={{flex:1,fontSize:18,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{enRaiz ? "Copa Grosspi" : ""}</b>
+        {!sinAnio && (
+          <select value={year} onChange={e=>setYear(Number(e.target.value))} aria-label="Temporada"
+            style={{backgroundColor:"#2d4a2d",color:"#fff",border:"1px solid #4a7a4a",borderRadius:22,padding:"8px 12px",fontSize:17,fontWeight:700,minHeight:44}}>
+            {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+        )}
       </div>
-      <nav className="grosspi-bottomnav" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:950,backgroundColor:"#fff",borderTop:"1px solid #e1e5df",paddingBottom:"env(safe-area-inset-bottom)"}}>
-        {[["dashboard","⌂","Inicio"],["ranking","🏆","Ranking"],["rounds","📅","Rondas"],["picado","🍻","Picado"],["__mas","⋯","Más"]].map(([id, ic, lb]) => {
-          const activa = id === "__mas"
-            ? !["dashboard","ranking","rounds","round-detail","picado","player-detail"].includes(view)
-            : id === view || (id === "rounds" && view === "round-detail") || (id === "ranking" && view === "player-detail");
+      <nav className="grosspi-bottomnav" aria-label="Secciones" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:950,backgroundColor:"#fff",borderTop:"1px solid #cfd8cc",boxShadow:"0 -2px 8px rgba(0,0,0,0.06)",paddingBottom:"env(safe-area-inset-bottom)"}}>
+        {[["dashboard","inicio","Inicio"],["ranking","ranking","Ranking"],["rounds","rondas","Rondas"],["manual","tarjeta",isAdmin ? "Cargar" : "Tarjeta"],["mas","mas","Más"]].map(([id, ic, lb]) => {
+          const activa = raiz === id;
           return (
-            <button key={id} onClick={() => id === "__mas" ? (menuOpen ? cerrarMenu() : abrirMenu()) : nav(id)}
-              style={{flex:1,border:"none",background:activa?"#eef6ee":"none",padding:"7px 0 8px",color:activa?"#1a472a":"#3f4f3f",fontWeight:activa?800:600,fontSize:12.5,cursor:"pointer",minHeight:58}}>
-              <span style={{display:"block",fontSize:22,lineHeight:"26px",filter:activa?"none":"grayscale(0.5)"}}>{ic}</span>{lb}
-              {id === "__mas" && isAdmin && pending.length > 0 && <span style={{marginLeft:3,backgroundColor:"#ef4444",color:"#fff",borderRadius:8,fontSize:9,padding:"0 5px"}}>{pending.length}</span>}
+            <button key={id} onClick={() => nav(id)} aria-current={activa ? "page" : undefined}
+              style={{flex:1,position:"relative",border:"none",borderTop:`3px solid ${activa?"#1a472a":"transparent"}`,background:activa?"#e6f2e6":"none",padding:"5px 0 7px",color:activa?"#1a472a":"#374151",fontWeight:activa?800:600,fontSize:14,cursor:"pointer",minHeight:64,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2}}>
+              <Icono n={ic} size={27} sw={activa ? 2.3 : 1.9} />
+              {lb}
+              {id === "manual" && isAdmin && pending.length > 0 && (
+                <span aria-label={`${pending.length} tarjetas por revisar`} style={{position:"absolute",top:4,left:"calc(50% + 8px)",backgroundColor:"#9b2c2c",color:"#fff",borderRadius:10,fontSize:12,fontWeight:800,padding:"1px 6px",minWidth:20}}>{pending.length}</span>
+              )}
             </button>
           );
         })}
       </nav>
-      {["dashboard","ranking","rounds"].includes(view) && (
-        <button className="grosspi-fab" onClick={() => nav("manual")}
-          style={{position:"fixed",right:14,bottom:"calc(74px + env(safe-area-inset-bottom))",zIndex:945,backgroundColor:"#1a472a",color:"#fff",border:"none",borderRadius:24,padding:"12px 18px",fontWeight:700,fontSize:14,boxShadow:"0 4px 14px rgba(0,0,0,0.25)",cursor:"pointer"}}>
-          {isAdmin ? "＋ Tarjeta" : "＋ Enviar tarjeta"}
-        </button>
-      )}
 
-      {/* Mobile hamburger — reemplazado por la barra inferior ("Más") */}
-      <button
-        className="grosspi-hamburger"
-        style={S.hamburger}
-        onClick={() => setMenuOpen(!menuOpen)}
-        aria-label="Menú"
-      >
-        {menuOpen ? "✕" : "☰"}
-      </button>
-
-      {/* Dark overlay — tap to close menu on mobile */}
-      {menuOpen && (
-        <div
-          onClick={cerrarMenu}
-          style={{position:"fixed",inset:0,backgroundColor:"rgba(0,0,0,0.45)",zIndex:999,display:"none"}}
-          className="mob-overlay"
-        />
-      )}
-
-      {/* Sidebar */}
+      {/* Menú lateral: sólo escritorio (en el celular se navega con la barra inferior y "Más") */}
       <nav
         style={S.sidebar}
         className={`grosspi-nav${menuOpen ? " open" : ""}`}
       >
-        {/* Celular: encabezado compacto con cerrar (el año y las secciones principales están en las barras) */}
-        <div className="solo-movil-flex" style={{alignItems:"center",justifyContent:"space-between",padding:"14px 14px 10px 18px",borderBottom:"1px solid #2d4a2d"}}>
-          <span style={{fontSize:13,fontWeight:700,color:"#b0c8b0",letterSpacing:"0.06em",textTransform:"uppercase"}}>Más secciones</span>
-          <button onClick={cerrarMenu} aria-label="Cerrar menú"
-            style={{width:36,height:36,borderRadius:8,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#e8f0e8",fontSize:18,cursor:"pointer"}}>✕</button>
-        </div>
         <div style={S.logoWrap} className="solo-escritorio">
           <img src={LOGO_SRC} alt="Grosspi" style={S.logoImg} />
         </div>
@@ -1058,12 +1071,11 @@ export default function App() {
         </div>
         <div style={S.navList}>
           {navItems.map(n => (
-            <button key={n.id} style={{...S.navBtn, ...(view===n.id?S.navActive:{})}} onClick={() => nav(n.id)}
-              className={["dashboard","ranking","rounds","picado"].includes(n.id) ? "nav-principal" : undefined}>
-              <span style={{width:22,textAlign:"center"}}>{n.icon}</span>
+            <button key={n.id} style={{...S.navBtn, ...(view===n.id?S.navActive:{})}} onClick={() => nav(n.id)}>
+              <span style={{width:24,display:"inline-flex",justifyContent:"center"}}><Icono n={n.icon} size={21} /></span>
               <span style={{flex:1}}>{n.label}</span>
               {n.id==="manual" && isAdmin && pending.length > 0 && (
-                <span style={{backgroundColor:"#ef4444",color:"#fff",borderRadius:10,fontSize:10,fontWeight:700,padding:"1px 6px",minWidth:18,textAlign:"center"}}>
+                <span style={{backgroundColor:"#9b2c2c",color:"#fff",borderRadius:10,fontSize:12,fontWeight:700,padding:"1px 6px",minWidth:20,textAlign:"center"}}>
                   {pending.length}
                 </span>
               )}
@@ -1071,12 +1083,12 @@ export default function App() {
           ))}
         </div>
         <div style={{padding:"10px 14px",borderTop:"1px solid #2d4a2d"}}>
-          <div style={{fontSize:12,color:"#a8bfa8",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:6}}>Tamaño de letra</div>
+          <div style={{fontSize:13,color:"#c3d6c3",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:6}}>Tamaño de letra</div>
           <div style={{display:"flex",gap:6}}>
             {[["normal","A","Normal"],["grande","A+","Grande"]].map(([k,a,l]) => (
               <button key={k} onClick={() => setLetra(k)} aria-pressed={letra===k}
                 style={{flex:1,minHeight:44,borderRadius:10,cursor:"pointer",fontWeight:800,
-                  fontSize:k==="grande"?19:15,border:`1px solid ${letra===k?"#86efac":"#3d5a3d"}`,
+                  fontSize:k==="grande"?19:15,border:`1px solid ${letra===k?"#a9cdb5":"#3d5a3d"}`,
                   backgroundColor:letra===k?"#2d4a2d":"transparent",color:"#fff"}}>
                 {a} <span style={{fontSize:12,fontWeight:600}}>{l}</span>
               </button>
@@ -1086,13 +1098,13 @@ export default function App() {
         <div style={S.sideFooter}>
           <div style={S.footLabel}>{players.length} jugadores · {yearRounds.length} rondas ({year})</div>
           <div style={S.footLabel}>Las Lomas de La Dehesa</div>
-          <div style={{marginTop:8,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-            <span style={{fontSize:11,fontWeight:700,color:isAdmin?"#f59e0b":"#86efac",textTransform:"uppercase",letterSpacing:"0.05em"}}>
-              {isAdmin ? "🔐 Admin" : "⛳ Jugador"}
+          <div style={{marginTop:10,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+            <span style={{fontSize:13,fontWeight:700,color:isAdmin?"#d9bf77":"#a9cdb5",textTransform:"uppercase",letterSpacing:"0.05em"}}>
+              {isAdmin ? "Administrador" : "Jugador"}
             </span>
             <button
-              onClick={handleLogout}
-              style={{fontSize:11,color:"#6b7280",border:"none",backgroundColor:"transparent",cursor:"pointer",padding:"2px 6px"}}
+              onClick={() => { if (window.confirm("¿Salir de la app?")) handleLogout(); }}
+              style={{fontSize:14,fontWeight:600,color:"#e3ede3",border:"1px solid #4a7a4a",borderRadius:8,backgroundColor:"transparent",cursor:"pointer",padding:"6px 12px"}}
             >
               Salir
             </button>
@@ -1104,27 +1116,120 @@ export default function App() {
       <main style={S.main}>
         <div className="contenido">
         {MODO_PRUEBA && (
-          <div className="banner-prueba" style={{position:"sticky",top:0,zIndex:900,margin:"-4px 0 12px",padding:"8px 12px",borderRadius:8,backgroundColor:"#7c3aed",color:"#fff",fontSize:12,fontWeight:700,display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+          <div className="banner-prueba" style={{position:"sticky",top:0,zIndex:900,margin:"-4px 0 12px",padding:"8px 12px",borderRadius:8,backgroundColor:"#334155",color:"#fff",fontSize:12,fontWeight:700,display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
             <span>🧪 MODO PRUEBA · lo que hagas aquí no afecta la app real</span>
             <button onClick={salirModoPrueba} style={{border:"1px solid rgba(255,255,255,.6)",background:"transparent",color:"#fff",borderRadius:6,padding:"3px 8px",fontSize:11,cursor:"pointer"}}>Salir</button>
           </div>
         )}
-        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} />}
+        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} />}
         {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} />}
         {view==="rounds" && <Rounds rounds={yearRounds} players={players} nav={nav} year={year} hcp2026={hcpYear} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} />}
         {view==="round-detail" && <RoundDetail rid={selRound} rounds={rounds} players={players} nav={nav} year={year} hcp2026={hcpYear} allYearRounds={yearRounds} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} photoIndex={photoIndex} />}
         {view==="players" && <Players rankings={rankings} nav={nav} year={year} hcp2026={hcpYear} />}
-        {view==="player-detail" && <PlayerDetail pid={selPlayer} rankings={rankings} rounds={yearRounds} allRounds={rounds} nav={nav} year={year} hcp2026={hcpYear} players={players} />}
+        {view==="player-detail" && <PlayerDetail pid={selPlayer} rankings={rankings} rounds={yearRounds} allRounds={rounds} nav={nav} year={year} hcp2026={hcpYear} players={players} isAdmin={isAdmin} />}
         {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcpYear} availableYears={availableYears} />}
         {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcpYear} />}
         {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} />}
-        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} />}
+        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} />}
+        {view==="mas" && <MasView nav={nav} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
         {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
         {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} year={year} temporada={temporadas[year]} />}
         {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} temporadas={temporadas} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio} />}
         {view==="settings" && !isAdmin && <div style={S.empty}>🔒 Acceso restringido a administradores</div>}
       </div>
       </main>
+    </div>
+  );
+}
+
+// Puesto 1°, 2° y 3°: círculo numerado (oro viejo, plata, bronce)
+function Medalla({ i }) {
+  const c = ["#8a6508", "#6b7280", "#8c5a2b"][i];
+  return (
+    <span aria-label={`${i + 1}° lugar`} className="denso" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center",
+      width: 28, height: 28, borderRadius: "50%", backgroundColor: c, color: "#fff", fontSize: 15, fontWeight: 800, lineHeight: 1 }}>{i + 1}</span>
+  );
+}
+
+// ======== ÍCONOS ========
+// Un solo set de íconos de trazo para la navegación. Heredan el color del texto (currentColor).
+const ICONOS = {
+  inicio: <><path d="M3.5 11.5 12 4l8.5 7.5" /><path d="M5.5 10v9.5h13V10" /><path d="M10 19.5v-5h4v5" /></>,
+  ranking: <><path d="M8 4h8v5a4 4 0 0 1-8 0V4z" /><path d="M8 6H5v1a3 3 0 0 0 3 3" /><path d="M16 6h3v1a3 3 0 0 1-3 3" /><path d="M12 13v4" /><path d="M8.5 20h7" /><path d="M10 17h4" /></>,
+  rondas: <><rect x="4" y="5.5" width="16" height="14.5" rx="2" /><path d="M4 10h16" /><path d="M8.5 3.5v4" /><path d="M15.5 3.5v4" /></>,
+  tarjeta: <><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M12 8.5v7" /><path d="M8.5 12h7" /></>,
+  mas: <><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" /><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none" /></>,
+  jugadores: <><circle cx="9" cy="8.5" r="3.2" /><path d="M3 19.5c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2" /><circle cx="17" cy="9.5" r="2.4" /><path d="M16.8 14.4c2.3.3 3.8 1.8 4.2 4.6" /></>,
+  estadisticas: <><path d="M4 4v16h16" /><path d="M8.5 16v-4" /><path d="M12.5 16V8" /><path d="M16.5 16v-6" /></>,
+  comparar: <><path d="M7 20V5" /><path d="M3.5 8.5 7 5l3.5 3.5" /><path d="M17 4v15" /><path d="M13.5 15.5 17 19l3.5-3.5" /></>,
+  picado: <><path d="M8 21V3.5" /><path d="M8 4.5 18 8 8 11.5" /><path d="M4.5 21h8" /></>,
+  reglamento: <><path d="M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3V4.5z" /><path d="M9 9h6" /><path d="M9 12.5h6" /></>,
+  config: <><path d="M4 7h8" /><path d="M16 7h4" /><circle cx="14" cy="7" r="2" /><path d="M4 12h2" /><path d="M10 12h10" /><circle cx="8" cy="12" r="2" /><path d="M4 17h10" /><path d="M18 17h2" /><circle cx="16" cy="17" r="2" /></>,
+  volver: <path d="M14.5 5 8 12l6.5 7" />,
+  chevron: <path d="M9 5l7 7-7 7" />,
+  abajo: <path d="M5 9l7 7 7-7" />,
+};
+function Icono({ n, size = 24, sw = 1.9, style }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ flexShrink: 0, ...style }}>
+      {ICONOS[n]}
+    </svg>
+  );
+}
+
+// Pestañas de la barra inferior y secciones que cuelgan de "Más"
+const TABS_RAIZ = ["dashboard", "ranking", "rounds", "manual", "mas"];
+const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "settings"];
+const raizDe = (v, actual) => TABS_RAIZ.includes(v) ? v : SUB_MAS.includes(v) ? "mas" : actual;
+
+// "Más": pantalla completa con filas grandes (antes era un panel lateral)
+function MasView({ nav, isAdmin, letra, setLetra, onLogout, resumen }) {
+  const filas = [
+    ["picado", "picado", "Copa del Picado", "El torneo de fin de año"],
+    ["players", "jugadores", "Jugadores", "Lista alfabética y ficha de cada uno"],
+    ["stats", "estadisticas", "Estadísticas", "Handicap y rendimiento del grupo"],
+    ["compare", "comparar", "Comparar", "De dos a cuatro jugadores, lado a lado"],
+    ["reglamento", "reglamento", "Reglamento", "Las reglas de la copa"],
+    ...(isAdmin ? [["settings", "config", "Configuración", "Jugadores, temporadas, fotos y PIN"]] : []),
+  ];
+  return (
+    <div style={S.view}>
+      <div style={S.hdr}><h1 style={S.title}>Más</h1></div>
+      <div style={{ ...S.card, padding: "4px 14px" }}>
+        {filas.map(([id, ic, titulo, desc], i) => (
+          <button key={id} onClick={() => nav(id)}
+            style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", minHeight: 72, padding: "10px 0", border: "none", borderTop: i ? "1px solid #e5e7eb" : "none", background: "none", cursor: "pointer", textAlign: "left", color: "#1a2e1a" }}>
+            <span style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: "#e6f2e6", color: "#1a472a", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Icono n={ic} size={27} /></span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 18, fontWeight: 700 }}>{titulo}</span>
+              <span style={{ display: "block", fontSize: 14.5, color: "#4b5563", marginTop: 1 }}>{desc}</span>
+            </span>
+            <span style={{ color: "#4b5563", display: "flex" }}><Icono n="chevron" size={22} sw={2.2} /></span>
+          </button>
+        ))}
+      </div>
+      <div style={S.card}>
+        <h2 style={S.cardTitle}>Tamaño de letra</h2>
+        <div style={{ display: "flex", gap: 10 }}>
+          {[["normal", "Normal", 17], ["grande", "Grande", 21]].map(([k, l, fs]) => (
+            <button key={k} onClick={() => setLetra(k)} aria-pressed={letra === k}
+              style={{ flex: 1, minHeight: 64, borderRadius: 12, cursor: "pointer", fontWeight: 700, fontSize: fs,
+                border: `2px solid ${letra === k ? "#1a472a" : "#9ca3af"}`, backgroundColor: letra === k ? "#e6f2e6" : "#fff", color: "#1a2e1a" }}>
+              {letra === k ? "✓ " : ""}{l}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div style={{ ...S.card, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <div>
+          <div style={{ fontSize: 14.5, color: "#4b5563" }}>Entraste como</div>
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{isAdmin ? "Administrador" : "Jugador"}</div>
+        </div>
+        <button style={{ ...S.btn, ...S.btnS, fontSize: 16 }}
+          onClick={() => { if (window.confirm("¿Salir de la app?")) onLogout(); }}>Salir</button>
+      </div>
+      <div style={{ textAlign: "center", fontSize: 14.5, color: "#4b5563", padding: "4px 0 8px" }}>{resumen}<br />Las Lomas de La Dehesa</div>
     </div>
   );
 }
@@ -1156,37 +1261,42 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
         const porRonda = modo === "gross" ? p.grossByMonth : p.netByMonth;
         const cuentan = modo === "gross" ? p.best7GrossLabels : p.best7NetLabels;
         const open = abierto === p.id;
+        const alternar = () => setAbierto(open ? null : p.id);
         return (
-          <div key={p.id} style={{ borderBottom: "1px solid #eef1ec" }}>
-            <div onClick={() => setAbierto(open ? null : p.id)}
-              style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 4px", cursor: "pointer" }}>
-              <div style={{ width: 26, textAlign: "center", fontWeight: 800, color: "#6b7280", fontSize: i < 3 ? 17 : 13 }}>
-                {i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1}
+          <div key={p.id} style={{ borderBottom: "1px solid #e5e9e3" }}>
+            <div role="button" tabIndex={0} aria-expanded={open} onClick={alternar}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } }}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 2px", minHeight: 64, cursor: "pointer" }}>
+              <div style={{ width: 30, textAlign: "center", fontWeight: 800, color: "#1f2937", fontSize: i < 3 ? 22 : 17 }}>
+                {i < 3 ? <Medalla i={i} /> : i + 1}
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
-                <div style={{ fontSize: 11, color: "#6b7280" }}>HCP {p.currentHcp ?? hcpData?.[p.id]?.inicial ?? p.handicap ?? "—"} · {p.tarjetas} tarj.{p.tarjetas > n ? ` · cuentan ${n}` : ""}</div>
+                <div style={{ fontWeight: 700, fontSize: 16.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
+                <div style={{ fontSize: 14.5, color: "#4b5563" }}>HCP {p.currentHcp ?? hcpData?.[p.id]?.inicial ?? p.handicap ?? "—"} · {p.tarjetas} {p.tarjetas === 1 ? "tarjeta" : "tarjetas"}</div>
               </div>
-              <div style={{ fontWeight: 800, color: "#1a472a", fontSize: 17 }}>{pts}</div>
+              <div style={{ fontWeight: 800, color: "#1a472a", fontSize: 21 }}>{pts}</div>
+              <span style={{ color: "#4b5563", display: "flex", transform: open ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}><Icono n="abajo" size={22} sw={2.2} /></span>
             </div>
             {open && (
-              <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 8, margin: "0 0 8px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+              <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 10, margin: "0 0 10px" }}>
+                <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 8 }}>
+                  Puntos por ronda{p.tarjetas > n ? ` · en verde las ${n} que cuentan` : ""}
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {Object.entries(porRonda || {}).sort((a, b) => ordenRonda(a[0]) - ordenRonda(b[0])).map(([rn, v]) => {
                     const cuenta = cuentan ? cuentan.has(rn) : true;
                     return (
-                      <span key={rn} style={{ fontSize: 11, borderRadius: 6, padding: "3px 6px",
-                        backgroundColor: cuenta ? "#1a472a" : "#fff", color: cuenta ? "#fff" : "#6b7280", border: `1px solid ${cuenta ? "#1a472a" : "#d6dfd4"}` }}>
-                        {rondaCorta(rn)} {v}
+                      <span key={rn} style={{ fontSize: 15.5, borderRadius: 8, padding: "5px 9px", fontWeight: cuenta ? 700 : 500,
+                        backgroundColor: cuenta ? "#1a472a" : "#fff", color: cuenta ? "#fff" : "#374151", border: `1px solid ${cuenta ? "#1a472a" : "#9ca3af"}` }}>
+                        {rondaCorta(rn)} <b>{v}</b>
                       </span>
                     );
                   })}
-                  {!Object.keys(porRonda || {}).length && <span style={{ fontSize: 12, color: "#6b7280" }}>Sin tarjetas este año.</span>}
+                  {!Object.keys(porRonda || {}).length && <span style={{ fontSize: 15.5, color: "#4b5563" }}>Sin tarjetas este año.</span>}
                 </div>
-                <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6, fontSize: 11, color: "#6b7280" }}>
-                  <span>Verde = cuenta para el ranking</span>
-                  <button style={{ ...S.link, fontSize: 12, padding: 0 }} onClick={() => nav("player-detail", { pid: p.id })}>Ver jugador →</button>
-                </div>
+                <button style={{ ...S.btn, ...S.btnS, width: "100%", marginTop: 10, fontSize: 16 }} onClick={() => nav("player-detail", { pid: p.id })}>
+                  Ver ficha de {p.name.split(" ")[0]}
+                </button>
               </div>
             )}
           </div>
@@ -1203,9 +1313,9 @@ function RankingView({ rankings, nav, year, hcpData }) {
     <div style={S.view}>
       <div style={S.hdr}>
         <h1 style={S.title}>Ranking {year}</h1>
-        <p style={S.sub}>Suma de las mejores {mejoresAnio(year)} tarjetas · toca un jugador para ver sus rondas</p>
+        <p style={S.sub}>Suma de las mejores {mejoresAnio(year)} tarjetas. Toca un jugador para ver sus rondas.</p>
       </div>
-      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
         {[["net", "Neto"], ["gross", "Gross"]].map(([k, l]) => (
           <button key={k} style={{ ...S.chip, ...(modo === k ? chipOn : {}) }} onClick={() => setModo(k)}>{l}</button>
         ))}
@@ -1254,20 +1364,20 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
   return (
     <div style={{ ...S.card, borderTop: "4px solid #1a472a" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-        <div style={{ fontSize: 12, color: "#6b7280", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>Mi temporada {year}</div>
-        <button style={{ ...S.link, fontSize: 11 }} onClick={() => setCambiando(true)}>{nombre.split(" ")[0]} · cambiar</button>
+        <div style={{ fontSize: 13, color: "#374151", fontWeight: 700 }}>Mi temporada {year}</div>
+        <button style={{ ...S.link, fontSize: 13, padding: "4px 0", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>{nombre.split(" ")[0]} · cambiar</button>
       </div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
         <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
-        <div style={{ fontSize: 13, color: "#6b7280" }}>
+        <div style={{ fontSize: 13, color: "#4b5563" }}>
           {jugados ? <>de {conTarjetas} · <b style={{ color: "#1a472a" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
         </div>
       </div>
-      {dif != null && dif >= 0 && <div style={{ fontSize: 12, color: "#374151", marginTop: 2 }}>A {dif} pts del 3° lugar</div>}
+      {dif != null && dif >= 0 && <div style={{ fontSize: 12, color: "#374151", marginTop: 2 }}>{dif === 0 ? "Mismos puntos que el 3° lugar" : `A ${dif} ${dif === 1 ? "punto" : "puntos"} del 3° lugar`}</div>}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
         <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
           <div style={S.kpiLbl}>HCP</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—"}</div>
-          <div style={{ fontSize: 12, color: "#4b5563" }}>próxima ronda</div>
+          <div style={{ fontSize: 12, color: "#4b5563" }}>{cerrada ? "al cierre" : "próxima ronda"}</div>
         </div>
         <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
           <div style={S.kpiLbl}>Tarjetas</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{jugados}</div>
@@ -1291,16 +1401,16 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
               return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(6, (v / maxV) * 100)}%`, borderRadius: "4px 4px 0 0", backgroundColor: cuenta ? "#1a472a" : "#cbd5c9" }} />;
             })}
           </div>
-          <div className="denso" style={{ display: "flex", gap: 4, fontSize: 10, color: "#374151", marginTop: 3 }}>
+          <div className="denso" style={{ display: "flex", gap: 4, fontSize: 12, color: "#374151", marginTop: 3 }}>
             {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br />{v}</span>)}
           </div>
-          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${rondaCorta(rn)} (${v})`).join(", ")}</div>}
+          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${rondaCorta(rn)} (${v})`).join(", ")}</div>}
         </div>
       )}
       {cerrada ? (
         <div style={{ marginTop: 12, fontSize: 13, color: "#4b5563", textAlign: "center" }}>Temporada {year} cerrada.</div>
       ) : (
-        <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "12px", fontSize: 14 }} onClick={() => nav("manual")}>
+        <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "14px", fontSize: 17 }} onClick={() => nav("manual")}>
           {isAdmin ? "＋ Cargar tarjeta" : "＋ Enviar mi tarjeta"}
         </button>
       )}
@@ -1313,15 +1423,15 @@ function Palmares({ filas }) {
   if (!filas.length) return null;
   return (
     <div style={S.card}>
-      <h2 style={S.cardTitle}>🏆 Palmarés</h2>
+      <h2 style={S.cardTitle}>Palmarés</h2>
       <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
-        <th style={{ ...S.th, textAlign: "left" }}>Año</th><th style={{ ...S.th, textAlign: "left" }}>Copa Grosspi</th><th style={{ ...S.th, textAlign: "left" }}>Copa del Picado</th>
+        <th style={{ ...S.th, textAlign: "left" }}>Año</th><th style={{ ...S.th, textAlign: "left", whiteSpace: "normal" }}>Copa Grosspi</th><th style={{ ...S.th, textAlign: "left", whiteSpace: "normal" }}>Copa del Picado</th>
       </tr></thead><tbody>
         {filas.map(f => (
           <tr key={f.y} style={S.tr}>
             <td style={{ ...S.td, textAlign: "left", fontWeight: 700 }}>{f.y}</td>
-            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.grosspi ? <><b>{f.grosspi.name}</b> <span style={{ color: "#6b7280", fontSize: 11 }}>{f.grosspi.pts} pts</span></> : "—"}</td>
-            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.picado ? <><b>{f.picado.name}</b> <span style={{ color: "#6b7280", fontSize: 11 }}>{f.picado.pts} pts</span></> : "—"}</td>
+            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.grosspi ? <><b>{f.grosspi.name}</b> <span style={{ color: "#4b5563", fontSize: 11 }}>{f.grosspi.pts} pts</span></> : "—"}</td>
+            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.picado ? <><b>{f.picado.name}</b> <span style={{ color: "#4b5563", fontSize: 11 }}>{f.picado.pts} pts</span></> : "—"}</td>
           </tr>
         ))}
       </tbody></table></div>
@@ -1342,7 +1452,7 @@ async function compartirRonda(round, board) {
   x.font = "400 30px system-ui, sans-serif"; x.fillStyle = "#b0c8b0";
   const fecha = round.date ? new Date(round.date + "T12:00:00").toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" }) : "";
   x.fillText(`Copa Grosspi · ${fecha}`, 56, 136);
-  x.fillStyle = "#6b7280"; x.font = "600 24px system-ui, sans-serif";
+  x.fillStyle = "#4b5563"; x.font = "600 24px system-ui, sans-serif";
   x.fillText("#", 56, top - 24); x.fillText("JUGADOR", 130, top - 24);
   x.textAlign = "right"; x.fillText("HCP", 720, top - 24); x.fillText("GOLPES", 860, top - 24); x.fillText("NETO", 1020, top - 24); x.textAlign = "left";
   filas.forEach((e, i) => {
@@ -1357,7 +1467,7 @@ async function compartirRonda(round, board) {
     x.fillStyle = "#1a472a"; x.font = "800 32px system-ui, sans-serif"; x.fillText(String(e.netPts), 1020, y + 42);
     x.textAlign = "left";
   });
-  x.fillStyle = "#6b7280"; x.font = "400 22px system-ui, sans-serif";
+  x.fillStyle = "#4b5563"; x.font = "400 22px system-ui, sans-serif";
   x.fillText("Stableford neto · Las Lomas de La Dehesa", 56, H - 44);
   const blob = await new Promise(r => c.toBlob(r, "image/png"));
   const nombre = `${(round.name || "ronda").replace(/[^A-Za-z0-9]+/g, "_")}.png`;
@@ -1395,7 +1505,34 @@ function ordenRonda(label) {
 const ordenarRondas = (arr) => [...arr].sort((a, b) => ordenRonda(a) - ordenRonda(b));
 
 // ======== DASHBOARD ========
-function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares}) {
+// Copa del Picado: aviso en Inicio cuando la fecha está cerca (el resto del año vive en "Más")
+function AvisoPicado({ ed, year, nav }) {
+  if (!ed || !ed.date) return null;
+  const h = new Date();
+  const hoy = new Date(h.getFullYear(), h.getMonth(), h.getDate(), 12);
+  const dias = Math.round((fechaLocal(ed.date) - hoy) / 86400000);
+  const fin = ed.status === "finalizada";
+  if (dias > 45 || dias < -45) return null;
+  const fecha = fechaLocal(ed.date).toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" });
+  const texto = fin ? "Finalizada. Toca para ver los resultados."
+    : dias > 1 ? `${fecha.charAt(0).toUpperCase() + fecha.slice(1)} · faltan ${dias} días`
+    : dias === 1 ? `Se juega mañana, ${fecha}`
+    : dias === 0 ? "Se juega hoy"
+    : `Se jugó el ${fecha}. Toca para ver la tabla.`;
+  return (
+    <button onClick={() => nav("picado")}
+      style={{ ...S.card, display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left", cursor: "pointer", borderLeft: "5px solid #8a6508", color: "#1a2e1a" }}>
+      <span style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: "#f3ecd9", color: "#8a6508", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Icono n="picado" size={27} /></span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 18, fontWeight: 700 }}>Copa del Picado {year}</span>
+        <span style={{ display: "block", fontSize: 15.5, color: "#374151" }}>{texto}</span>
+      </span>
+      <span style={{ color: "#4b5563", display: "flex" }}><Icono n="chevron" size={22} sw={2.2} /></span>
+    </button>
+  );
+}
+
+function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
   const months = year === 2025
@@ -1409,18 +1546,19 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       <div style={S.hdr}><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={S.sub}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
 
       <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} />
+      <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
 
       {/* Summary */}
       {/* En el celular se esconde "Jugadores" y los otros tres quedan en una fila */}
-      <div style={S.grid4} className="kpis">
+      <div style={S.grid4} className="kpis solo-escritorio">
         <div style={S.kpi} className="kpi-jugadores"><div style={S.kpiVal}>{players.length}</div><div style={S.kpiLbl}>Jugadores</div></div>
         <div style={S.kpi}><div style={S.kpiVal}>{rounds.length}</div><div style={S.kpiLbl}>Rondas {year}</div></div>
-        <div style={S.kpi}><div style={{...S.kpiVal,color:"#b8860b"}}>{rankings[0]?.totalNet||0}</div><div style={S.kpiLbl}>Pts líder<span className="solo-escritorio-inline"> (mejores {mejoresAnio(year)})</span></div></div>
+        <div style={S.kpi}><div style={{...S.kpiVal,color:"#8a6508"}}>{rankings[0]?.totalNet||0}</div><div style={S.kpiLbl}>Pts líder<span className="solo-escritorio-inline"> (mejores {mejoresAnio(year)})</span></div></div>
         <div style={S.kpi}><div style={S.kpiVal}>{rankings[0]?.avgNet?.toFixed(1)||"-"}</div><div style={S.kpiLbl}>Mejor prom.<span className="solo-escritorio-inline">/tarjeta</span></div></div>
       </div>
 
       {year >= 2027 && !temporadaDe(year) && (
-        <div style={{...S.card,borderLeft:"4px solid #f59e0b",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
+        <div style={{...S.card,borderLeft:"4px solid #b7791f",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
           <b>Temporada {year} sin configurar.</b> Mientras no se abra, los HCP iniciales parten en 20.
           {isAdmin ? <> Ábrela en <button style={{...S.link,fontSize:13,padding:0}} onClick={()=>nav("settings")}>Config → Temporadas</button>.</> : " El admin debe abrirla."}
         </div>
@@ -1429,7 +1567,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
         <div style={{...S.card,textAlign:"center",padding:40}}>
           <div style={{fontSize:48,marginBottom:12}}>⛳</div>
           <h2 style={{color:"#1a472a",margin:"0 0 8px"}}>Campeonato {year} aún sin rondas</h2>
-          <p style={{color:"#6b7280",fontSize:14,marginBottom:16}}>Sube una foto de scorecard o ingresa datos manualmente para empezar.</p>
+          <p style={{color:"#4b5563",fontSize:14,marginBottom:16}}>Sube la foto de una tarjeta o ingresa los golpes para empezar.</p>
           <div style={{display:"flex",gap:8,justifyContent:"center",flexWrap:"wrap"}}>
             {isAdmin && <button style={{...S.btn,...S.btnP}} onClick={()=>nav("manual")}>📝 Cargar Ronda</button>}
           </div>
@@ -1439,7 +1577,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       {/* Ranking compacto (celular) */}
       <div style={{...S.card,padding:"10px 12px"}} className="solo-movil">
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-          <h2 style={{...S.cardTitle,margin:0}}>🏆 Ranking {year}</h2>
+          <h2 style={{...S.cardTitle,margin:0}}>Ranking {year}</h2>
           <button style={S.link} onClick={()=>nav("ranking")}>Ver todos →</button>
         </div>
         <RankingCompacto rankings={rankings} nav={nav} year={year} limite={10} hcpData={hcp2026} />
@@ -1449,8 +1587,8 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       <div style={S.card} className="solo-escritorio">
         <div style={S.cardHdr}>
           <div>
-            <h2 style={{...S.cardTitle,margin:0}}>🏆 Ranking Campeonato {year}</h2>
-            <div style={{fontSize:11,color:"#6b7280",marginTop:3}}>
+            <h2 style={{...S.cardTitle,margin:0}}>Ranking Campeonato {year}</h2>
+            <div style={{fontSize:11,color:"#4b5563",marginTop:3}}>
               {rankings.some(p=>p.tarjetas>=mejoresAnio(year))
                 ? `Suma de mejores ${mejoresAnio(year)} tarjetas · jugadores con menos de ${mejoresAnio(year)} suman todas`
                 : `Suma de todas las tarjetas jugadas (aún no hay jugadores con ${mejoresAnio(year)}+)`}
@@ -1461,7 +1599,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
         <div style={S.tblWrap}>
           <table style={S.tbl}><thead><tr>
             <th style={{...S.th,...FIJA_1,backgroundColor:"#fff"}}>#</th><th style={{...S.th,...FIJA_2,textAlign:"left",backgroundColor:"#fff"}}>Jugador</th>
-            <th style={{...S.th,color:"#b8860b"}} title="HCP actual (última ronda jugada)">HCP ★</th>
+            <th style={{...S.th,color:"#8a6508"}} title="HCP actual (última ronda jugada)">HCP ★</th>
             <th style={S.th}>Tarj.</th>
             {(months || dynamicMonths).map(m => <th key={m} title={m} style={{...S.th,fontSize:10,minWidth:34}}>{rondaCorta(m)}</th>)}
             <th style={{...S.th,borderLeft:"2px solid #d1d5db"}}>PTS</th><th style={S.th}>Prom</th>
@@ -1473,15 +1611,15 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
               return (
                 <tr key={p.id} style={{...S.tr,cursor:"pointer"}} onClick={()=>nav("player-detail",{pid:p.id})}>
                   <td style={{...S.td,...FIJA_1,backgroundColor:"#fff"}}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
-                    {i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1}
+                    {i<3 ? <Medalla i={i} /> : i+1}
                   </span></td>
                   <td style={{...S.td,...FIJA_2,textAlign:"left",fontWeight:600,whiteSpace:"nowrap",backgroundColor:"#fff"}}>{p.name}</td>
-                  <td style={{...S.td,fontWeight:700,color:"#b8860b"}}>{displayHcp}</td>
+                  <td style={{...S.td,fontWeight:700,color:"#8a6508"}}>{displayHcp}</td>
                   <td style={S.td}>{p.tarjetas}</td>
                   {colMonths.map(m => {
                     const val = p.netByMonth?.[m];
                     const isBest7 = val && (p.best7NetLabels ? p.best7NetLabels.has(m) : p.best7Net.includes(val));
-                    return <td key={m} style={{...S.td,fontSize:11,color:val?(isBest7?"#1a472a":"#6b7280"):"#e5e7eb",fontWeight:isBest7?700:400,backgroundColor:isBest7?"#f0f7f0":"transparent"}}>{val||"-"}</td>;
+                    return <td key={m} style={{...S.td,fontSize:11,color:val?(isBest7?"#1a472a":"#4b5563"):"#e5e7eb",fontWeight:isBest7?700:400,backgroundColor:isBest7?"#f0f7f0":"transparent"}}>{val||"-"}</td>;
                   })}
                   <td style={{...S.td,fontWeight:800,color:"#1a472a",fontSize:15,borderLeft:"2px solid #d1d5db"}}>{p.totalNet}</td>
                   <td style={{...S.td,fontWeight:600,color:"#4a6741"}}>{p.avgNet?.toFixed(1)}</td>
@@ -1490,19 +1628,19 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
             })}
           </tbody></table>
         </div>
-        <div style={{fontSize:11,color:"#6b7280",marginTop:8}}>★ HCP actual = calculado con la última ronda jugada (36 - pts gross)</div>
+        <div style={{fontSize:11,color:"#4b5563",marginTop:8}}>★ HCP actual = calculado con la última ronda jugada (36 - pts gross)</div>
       </div>
 
       {/* Recent Rounds */}
       <div style={S.card}>
-        <div style={S.cardHdr}><h2 style={S.cardTitle}>📅 Rondas</h2><button style={S.link} onClick={()=>nav("rounds")}>Ver todas →</button></div>
+        <div style={S.cardHdr}><h2 style={S.cardTitle}>Rondas</h2><button style={S.link} onClick={()=>nav("rounds")}>Ver todas →</button></div>
         {sortedRounds.slice(0,5).map(r => {
           const n = r.scores ? Object.keys(r.scores).length : 0;
           return (
             <div key={r.id} style={S.roundRow} onClick={()=>nav("round-detail",{rid:r.id})}>
               <div><div style={{fontWeight:600,color:"#1a472a"}}>{r.name}</div>
-              <div style={{fontSize:12,color:"#6b7280"}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{day:"numeric",month:"long",year:"numeric"}) : ""}</div></div>
-              <div style={{fontSize:13,color:"#6b7280"}}>{n} jugadores →</div>
+              <div style={{fontSize:12,color:"#4b5563"}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{day:"numeric",month:"long"}) : ""}</div></div>
+              <div style={{fontSize:13,color:"#4b5563",display:"flex",alignItems:"center",gap:4,whiteSpace:"nowrap"}}>{n} jugadores <Icono n="chevron" size={20} sw={2.2} /></div>
             </div>
           );
         })}
@@ -1549,29 +1687,99 @@ function Rounds({rounds, players, nav, year, hcp2026, isAdmin, saveRounds, allRo
           });
         }
         return (
-          <div key={r.id} style={{...S.roundCard, alignItems:"center"}} onClick={()=>nav("round-detail",{rid:r.id})}>
+          <div key={r.id} role="button" tabIndex={0} style={{...S.roundCard, alignItems:"center"}} onClick={()=>nav("round-detail",{rid:r.id})}
+            onKeyDown={e => { if (e.key === "Enter") nav("round-detail",{rid:r.id}); }}>
             <div style={{flex:1}}>
-              <div style={{fontWeight:700,fontSize:15,color:"#1a472a"}}>{r.name}</div>
-              <div style={{fontSize:12,color:"#6b7280",marginTop:2}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long"}) : ""}</div>
-              <div style={{fontSize:12,color:"#6b7280",marginTop:4}}>{n} jugadores{topName ? ` · 🏆 ${topName} (${topPts} pts neto)`:""}</div>
+              <div style={{fontWeight:700,fontSize:17,color:"#1a472a"}}>{r.name}</div>
+              <div style={{fontSize:12,color:"#4b5563",marginTop:2}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long"}) : ""}</div>
+              <div style={{fontSize:12,color:"#4b5563",marginTop:4}}>{n} jugadores{topName ? ` · Ganó ${topName} (${topPts} pts neto)`:""}</div>
             </div>
             <div style={{display:"flex",alignItems:"center",gap:8}}>
               {isAdmin && (
                 <button
                   onClick={(e) => handleDelete(e, r.id)}
                   aria-label={`Eliminar ${r.name}`}
-                  style={{minWidth:44,minHeight:44,padding:"6px 10px",borderRadius:10,border:"1px solid #f87171",backgroundColor:"#fff",color:"#b91c1c",fontSize:16,cursor:"pointer",fontWeight:600,flexShrink:0}}
+                  style={{minWidth:44,minHeight:44,padding:"6px 10px",borderRadius:10,border:"1px solid #d4a09a",backgroundColor:"#fff",color:"#9b2c2c",fontSize:16,cursor:"pointer",fontWeight:600,flexShrink:0}}
                 >
                   🗑️
                 </button>
               )}
-              <div style={{fontSize:20,color:"#d1d5db"}}>→</div>
+              <span style={{color:"#4b5563",display:"flex"}}><Icono n="chevron" size={22} sw={2.2} /></span>
             </div>
           </div>
         );
       })}
     </div>
   );
+}
+
+// Qué significa cada color de los golpes (mismos tonos de scoreColor)
+function LeyendaGolpes() {
+  const items = [["Birdie o mejor", "#1f6f43"], ["Par", "#1f2937"], ["Bogey", "#2f5f9e"], ["Doble bogey o más", "#9b2c2c"]];
+  return (
+    <div className="denso" style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 14, color: "#374151", padding: "8px 2px 0" }}>
+      {items.map(([l, c]) => (
+        <span key={l} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+          <span style={{ width: 11, height: 11, borderRadius: "50%", backgroundColor: c, flexShrink: 0 }} />{l}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+// Tarjeta hoyo a hoyo en dos bloques (ida y vuelta), como la tarjeta física: con 9 columnas la
+// letra queda legible en el celular y no hay que deslizar hacia el lado.
+// golpes: 18 valores · puntos: 18 puntos netos (opcional) · editar: (hoyo, valor) => void (sólo admin)
+function TarjetaHoyos({ golpes, puntos, editar }) {
+  const num = (v) => parseInt(v) || 0;
+  const lab = { padding: "6px 5px", textAlign: "left", fontSize: 13, fontWeight: 700, color: "#374151", whiteSpace: "nowrap", overflow: "hidden" };
+  const cel = { padding: "6px 0", textAlign: "center", fontSize: 16 };
+  const bloque = (desde) => {
+    const g = golpes.slice(desde, desde + 9);
+    const pars = COURSE.pars.slice(desde, desde + 9);
+    return (
+      <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", backgroundColor: "#fff", border: "1px solid #dfe5dc" }}>
+        <colgroup><col style={{ width: "20%" }} />{pars.map((_, i) => <col key={i} />)}<col style={{ width: "13%" }} /></colgroup>
+        <tbody>
+          <tr style={{ backgroundColor: "#1a2e1a", color: "#fff" }}>
+            <td style={{ ...lab, color: "#fff" }}>{desde ? "Vuelta" : "Ida"}</td>
+            {pars.map((_, i) => <td key={i} style={{ ...cel, fontSize: 14, fontWeight: 700 }}>{desde + i + 1}</td>)}
+            <td style={{ ...cel, fontSize: 12, fontWeight: 700 }}>Total</td>
+          </tr>
+          <tr style={{ backgroundColor: "#f3f4f6" }}>
+            <td style={lab}>Par</td>
+            {pars.map((p, i) => <td key={i} style={{ ...cel, fontSize: 14, color: "#374151" }}>{p}</td>)}
+            <td style={{ ...cel, fontSize: 14, color: "#374151" }}>{pars.reduce((a, b) => a + b, 0)}</td>
+          </tr>
+          <tr>
+            <td style={lab}>Golpes</td>
+            {g.map((s, i) => {
+              const color = scoreColor(num(s), pars[i]);
+              return (
+                <td key={i} style={{ ...cel, padding: editar ? "3px 1px" : cel.padding, fontWeight: 800, color }}>
+                  {editar ? (
+                    <input type="number" inputMode="numeric" min="1" max="15" value={s || ""} aria-label={`Golpes del hoyo ${desde + i + 1}`}
+                      onClick={ev => ev.stopPropagation()}
+                      onChange={ev => { ev.stopPropagation(); editar(desde + i, ev.target.value); }}
+                      style={{ width: "100%", minWidth: 0, textAlign: "center", fontWeight: 800, padding: "6px 0", border: "1px solid #1a472a", borderRadius: 4, color, backgroundColor: "#fff" }} />
+                  ) : (s || "–")}
+                </td>
+              );
+            })}
+            <td style={{ ...cel, fontWeight: 800 }}>{g.reduce((a, v) => a + num(v), 0)}</td>
+          </tr>
+          {puntos && (
+            <tr style={{ borderTop: "1px solid #e5e7eb" }}>
+              <td style={lab}>Neto</td>
+              {puntos.slice(desde, desde + 9).map((n, i) => <td key={i} style={{ ...cel, fontSize: 15, fontWeight: 600, color: n >= 2 ? "#1a472a" : "#4b5563" }}>{n}</td>)}
+              <td style={{ ...cel, fontWeight: 800, color: "#1a472a" }}>{puntos.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    );
+  };
+  return <div className="denso tarjeta-hoyos" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>{bloque(0)}{bloque(9)}</div>;
 }
 
 // ======== EDITABLE SCORECARD ROW (proper component — no IIFE) ========
@@ -1592,65 +1800,28 @@ function EditableScorecard({ entry: e, isAdmin, round, rid, allRounds, saveRound
 
   return (
     <tr>
-      <td colSpan={isAdmin ? 7 : 6} style={{padding:"0 0 8px",backgroundColor:"#f8fdf8"}}>
-        <div className="sc-wrap denso" style={{overflowX:"auto",padding:"8px 4px"}}>
-          <table style={{...S.tbl,fontSize:11}}>
-            <thead><tr>
-              <td style={{...S.tdS,fontWeight:700,color:"#6b7280",width:52}}>Hoyo</td>
-              {COURSE.pars.map((_,j)=><td key={j} style={{...S.tdS,fontSize:10,color:"#6b7280"}}>{j+1}</td>)}
-              <td style={{...S.tdS,fontWeight:700}}>TOT</td>
-              {isAdmin && <td style={S.tdS}></td>}
-            </tr></thead>
-            <tbody>
-              <tr>
-                <td style={{...S.tdS,fontWeight:600,color:"#6b7280"}}>Par</td>
-                {COURSE.pars.map((par,j)=><td key={j} style={S.tdS}>{par}</td>)}
-                <td style={{...S.tdS,fontWeight:700}}>{PAR_TOTAL}</td>
-                {isAdmin && <td style={S.tdS}></td>}
-              </tr>
-              <tr>
-                <td style={{...S.tdS,fontWeight:600,color:"#6b7280"}}>Golpes</td>
-                {displayScores.map((s,j)=>(
-                  <td key={j} style={{...S.tdS,padding:"3px 1px"}}>
-                    {isEditing ? (
-                      <input type="number" inputMode="numeric" min="1" max="15" value={s||""}
-                        onClick={ev=>ev.stopPropagation()}
-                        onChange={ev=>{ev.stopPropagation();const ns=[...editScores];ns[j]=ev.target.value;setEditScores(ns);}}
-                        style={{width:28,textAlign:"center",fontSize:12,fontWeight:700,padding:"2px 1px",
-                          border:"1px solid #1a472a",borderRadius:4,
-                          color:scoreColor(parseInt(s)||0,COURSE.pars[j]),backgroundColor:"#fff"}}
-                      />
-                    ) : (
-                      <span style={{color:scoreColor(s,COURSE.pars[j]),fontWeight:700,fontSize:12}}>{s||"-"}</span>
-                    )}
-                  </td>
-                ))}
-                <td style={{...S.tdS,fontWeight:700}}>
-                  {isEditing ? editScores.reduce((sum,s)=>sum+(parseInt(s)||0),0) : e.totalStrokes}
-                </td>
-                {isAdmin && (
-                  <td style={{...S.tdS,whiteSpace:"nowrap"}} onClick={ev=>ev.stopPropagation()}>
-                    {isEditing ? (
-                      <span style={{display:"flex",gap:4}}>
-                        <button onClick={saveEdit} style={{padding:"2px 7px",borderRadius:4,border:"none",backgroundColor:"#1a472a",color:"#fff",fontSize:10,fontWeight:700,cursor:"pointer"}}>✓</button>
-                        <button onClick={cancelEdit} style={{padding:"2px 7px",borderRadius:4,border:"1px solid #d1d5db",backgroundColor:"#fff",fontSize:10,cursor:"pointer"}}>✕</button>
-                      </span>
-                    ) : (
-                      <button onClick={startEdit} aria-label="Editar scores" style={{minWidth:36,minHeight:36,padding:"4px 8px",borderRadius:8,border:"1px solid #9ca3af",backgroundColor:"#fff",fontSize:14,cursor:"pointer",color:"#374151"}}>✏️</button>
-                    )}
-                  </td>
+      <td colSpan={9} style={{padding:"0 0 10px",backgroundColor:"#f8fdf8"}}>
+        <div className="sc-wrap" style={{padding:"8px 4px"}}>
+          <TarjetaHoyos golpes={displayScores} puntos={e.details.map(d => d.netPts)}
+            editar={isEditing ? (j, v) => { const ns=[...editScores]; ns[j]=v; setEditScores(ns); } : null} />
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,flexWrap:"wrap",marginTop:8}}>
+            <div className="denso" style={{fontSize:16,color:"#1f2937",whiteSpace:"normal"}}>
+              Total: <b>{isEditing ? editScores.reduce((sum,s)=>sum+(parseInt(s)||0),0) : e.totalStrokes}</b> golpes · <b style={{color:"#1a472a"}}>{e.netPts}</b> pts neto
+            </div>
+            {isAdmin && (
+              <div style={{display:"flex",gap:8}} onClick={ev=>ev.stopPropagation()}>
+                {isEditing ? (
+                  <>
+                    <button onClick={saveEdit} style={{...S.btn,...S.btnP,padding:"8px 14px"}}>Guardar</button>
+                    <button onClick={cancelEdit} style={{...S.btn,...S.btnS,padding:"8px 14px"}}>Cancelar</button>
+                  </>
+                ) : (
+                  <button onClick={startEdit} style={{...S.btn,...S.btnS,padding:"8px 14px"}}>✏️ Corregir golpes</button>
                 )}
-              </tr>
-              <tr>
-                <td style={{...S.tdS,fontWeight:600,color:"#6b7280"}}>Neto</td>
-                {e.details.map((d,j)=>(
-                  <td key={j} style={{...S.tdS,fontWeight:600,color:d.netPts>=2?"#1a472a":d.netPts===1?"#6b7280":"#6b7280"}}>{d.netPts}</td>
-                ))}
-                <td style={{...S.tdS,fontWeight:800,color:"#1a472a"}}>{e.netPts}</td>
-                {isAdmin && <td style={S.tdS}></td>}
-              </tr>
-            </tbody>
-          </table>
+              </div>
+            )}
+          </div>
+          <LeyendaGolpes />
         </div>
       </td>
     </tr>
@@ -1753,12 +1924,12 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
 
   return (
     <div style={S.view}>
-      <button style={S.back} onClick={()=>nav("rounds")}>← Rondas</button>
+      <button style={S.back} className="solo-escritorio" onClick={()=>nav("rounds")}>← Rondas</button>
 
       {/* Header with edit/delete for admin */}
       {editing ? (
         <div style={{...S.card, marginBottom:20}}>
-          <h2 style={{...S.cardTitle, marginBottom:12}}>✏️ Editar Ronda</h2>
+          <h2 style={{...S.cardTitle, marginBottom:12}}>Editar Ronda</h2>
           <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:12}}>
             <div style={{flex:1,minWidth:180}}>
               <label style={S.label}>Nombre</label>
@@ -1789,7 +1960,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                 const total = Object.keys(round.scores||{}).length;
                 const loaded = logs.length;
                 return (
-                  <p style={{fontSize:12,color:"#6b7280",marginTop:4}}>
+                  <p style={{fontSize:12,color:"#4b5563",marginTop:4}}>
                     📋 {loaded}/{total} scores cargados · último: {new Date(last).toLocaleDateString("es-CL",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}
                   </p>
                 );
@@ -1805,7 +1976,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                 >✏️ Editar</button>
                 <button
                   onClick={handleDeleteRound}
-                  style={{padding:"8px 14px",borderRadius:8,border:"1px solid #fca5a5",backgroundColor:"#fef2f2",color:"#dc2626",fontWeight:600,fontSize:13,cursor:"pointer"}}
+                  style={{padding:"8px 14px",borderRadius:8,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#9b2c2c",fontWeight:600,fontSize:13,cursor:"pointer"}}
                 >🗑️ Eliminar ronda</button>
               </div>
             )}
@@ -1816,15 +1987,13 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
 
       {/* Leaderboard — click row to expand scorecard */}
       <div style={S.card}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
-          <h2 style={{...S.cardTitle,margin:0}}>Leaderboard</h2>
-          <span style={{fontSize:11,color:"#6b7280"}}>Toca un jugador para ver su scorecard</span>
-        </div>
+        <h2 style={{...S.cardTitle,margin:"0 0 2px"}}>Clasificación</h2>
+        <div style={{fontSize:12,color:"#4b5563",marginBottom:12}}>Toca un jugador para ver su tarjeta hoyo a hoyo.</div>
         <div style={S.tblWrap}><table style={S.tbl} className="tabla-ronda"><thead><tr>
           <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th><th style={S.th}>HCP</th><th style={S.th} className={isAdmin ? "col-sec" : undefined}>Golpes</th>
           <th style={{...S.th,color:"#4a6741"}}>Neto</th><th style={S.th} className="col-sec">Gross</th>
-          <th style={{...S.th,fontSize:11,color:"#6b7280"}} className="col-sec">Jugado</th>
-          {isAdmin && <th style={{...S.th,fontSize:11,color:"#6b7280"}} className="col-sec">Cargado</th>}
+          <th style={{...S.th,fontSize:11,color:"#4b5563"}} className="col-sec">Jugado</th>
+          {isAdmin && <th style={{...S.th,fontSize:11,color:"#4b5563"}} className="col-sec">Cargado</th>}
           {isAdmin && <th style={S.th}></th>}
         </tr></thead><tbody>
           {board.map((e,i) => {
@@ -1836,14 +2005,14 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                   onClick={() => setExpandedPid(isExpanded ? null : e.player.id)}
                 >
                   <td style={S.td}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
-                    {i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1}
+                    {i<3 ? <Medalla i={i} /> : i+1}
                   </span></td>
                   <td style={{...S.td,textAlign:"left",fontWeight:600,color:isExpanded?"#1a472a":"inherit",whiteSpace:"normal"}}>
                     <span style={{marginRight:6,fontSize:10}}>{isExpanded?"▼":"▶"}</span>{e.player.name}
                   </td>
                   <td style={S.td}>{e.hcp ?? e.player.handicap}</td>
                   <td style={S.td} className={isAdmin ? "col-sec" : undefined}>{e.totalStrokes}</td>
-                  <td style={{...S.td,fontWeight:800,color:"#1a472a",fontSize:16}}>{e.netPts}</td>
+                  <td style={{...S.td,fontWeight:800,color:"#1a472a",fontSize:19}}>{e.netPts}</td>
                   <td style={S.td} className="col-sec">{e.grossPts}</td>
                   {(() => {
                     const log = round.scores_log?.[e.player.id];
@@ -1868,7 +2037,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                     }
                     return (
                       <td className="col-sec"
-                        style={{...S.td, fontSize:10, color: isExact ? "#374151" : "#6b7280", whiteSpace:"nowrap", cursor: isAdmin ? "pointer" : "default"}}
+                        style={{...S.td, fontSize:10, color: isExact ? "#374151" : "#4b5563", whiteSpace:"nowrap", cursor: isAdmin ? "pointer" : "default"}}
                         onClick={isAdmin ? ev => { ev.stopPropagation(); setEditingPlayedAt(e.player.id); } : undefined}
                         title={isAdmin ? "Click para editar fecha de juego" : undefined}
                       >
@@ -1886,14 +2055,14 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                     const d = new Date(log.loadedAt);
                     const label = d.toLocaleDateString("es-CL",{day:"numeric",month:"short"});
                     const icon = log.source === "pending" ? "📱" : "⌨️";
-                    return <td className="col-sec" style={{...S.td,fontSize:10,color:"#6b7280",whiteSpace:"nowrap"}}>{icon} {label}</td>;
+                    return <td className="col-sec" style={{...S.td,fontSize:10,color:"#4b5563",whiteSpace:"nowrap"}}>{icon} {label}</td>;
                   })()}
                   {isAdmin && (
                     <td style={S.td}>
                       <button
                         onClick={ev => { ev.stopPropagation(); handleDeletePlayer(e.player.id); }}
                         aria-label={`Quitar a ${e.player.name} de la ronda`}
-                        style={{minWidth:36,minHeight:36,padding:"4px 8px",borderRadius:8,border:"1px solid #f87171",backgroundColor:"#fff",color:"#b91c1c",fontSize:14,cursor:"pointer",fontWeight:700}}
+                        style={{minWidth:44,minHeight:44,padding:"4px 8px",borderRadius:8,border:"1px solid #d4a09a",backgroundColor:"#fff",color:"#9b2c2c",fontSize:16,cursor:"pointer",fontWeight:700}}
                       >✕</button>
                     </td>
                   )}
@@ -1928,8 +2097,8 @@ function PhotoGallery({ photos, players, loading, count }) {
 
   if (loading) return (
     <div style={S.card}>
-      <h2 style={S.cardTitle}>📷 Fotos de Respaldo{count ? ` (${count})` : ""}</h2>
-      <div style={{textAlign:"center",padding:"24px 0",color:"#6b7280",fontSize:13}}>
+      <h2 style={S.cardTitle}>Fotos de Respaldo{count ? ` (${count})` : ""}</h2>
+      <div style={{textAlign:"center",padding:"24px 0",color:"#4b5563",fontSize:13}}>
         Cargando fotos...
       </div>
     </div>
@@ -1937,8 +2106,8 @@ function PhotoGallery({ photos, players, loading, count }) {
 
   if (!photos || photos.length === 0) return (
     <div style={S.card}>
-      <h2 style={S.cardTitle}>📷 Fotos de Respaldo</h2>
-      <div style={{textAlign:"center",padding:"24px 0",color:"#6b7280",fontSize:13}}>
+      <h2 style={S.cardTitle}>Fotos de Respaldo</h2>
+      <div style={{textAlign:"center",padding:"24px 0",color:"#4b5563",fontSize:13}}>
         No hay fotos cargadas para esta ronda
       </div>
     </div>
@@ -1947,7 +2116,7 @@ function PhotoGallery({ photos, players, loading, count }) {
   return (
     <>
       <div style={S.card}>
-        <h2 style={S.cardTitle}>📷 Fotos de Respaldo ({photos.length})</h2>
+        <h2 style={S.cardTitle}>Fotos de Respaldo ({photos.length})</h2>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:10,marginTop:4}}>
           {photos.map((ph, i) => {
             const names = (ph.players || []).map(pid => players.find(p => p.id === pid)?.name || pid);
@@ -2005,24 +2174,37 @@ function PhotoGallery({ photos, players, loading, count }) {
 
 // ======== PLAYERS ========
 function Players({rankings, nav, year, hcp2026}) {
+  const pos = new Map(rankings.map((p, i) => [p.id, i + 1]));
+  const lista = [...rankings].sort((a, b) => a.name.localeCompare(b.name, "es"));
   return (
     <div style={S.view}>
-      <div style={S.hdr}><h1 style={S.title}>Jugadores — {year}</h1></div>
-      <div style={S.playerGrid} className="grilla-jugadores">
-        {rankings.map((p,i) => (
-          <div key={p.id} style={S.playerCard} className="tarjeta-jugador" onClick={()=>nav("player-detail",{pid:p.id})}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"start"}}>
-              <div style={S.avatar}>{p.name.charAt(0)}</div>
-              <span style={{fontSize:12,color:"#6b7280"}}>#{i+1}</span>
+      <div style={S.hdr}>
+        <h1 style={S.title}>Jugadores {year}</h1>
+        <p style={S.sub}>En orden alfabético. Toca un nombre para ver su ficha.</p>
+      </div>
+      <div style={{...S.card, padding:"4px 14px"}}>
+        {lista.map((p, i) => {
+          // Mismo HCP que muestra el Ranking: el actual (tras la última ronda) o el inicial si aún no juega
+          const hcp = p.currentHcp ?? (year >= 2026 ? (hcp2026[p.id]?.inicial ?? p.handicap) : p.handicap);
+          return (
+            <div key={p.id} role="button" tabIndex={0} className="tarjeta-jugador"
+              onClick={()=>nav("player-detail",{pid:p.id})}
+              onKeyDown={e => { if (e.key === "Enter") nav("player-detail",{pid:p.id}); }}
+              style={{display:"flex",alignItems:"center",gap:10,minHeight:66,padding:"10px 0",borderTop:i?"1px solid #e5e7eb":"none",cursor:"pointer"}}>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontWeight:700,fontSize:17,color:"#1a2e1a"}}>{p.name}</div>
+                <div style={{fontSize:14.5,color:"#4b5563"}}>HCP actual {hcp ?? "—"} · {p.tarjetas} {p.tarjetas === 1 ? "tarjeta" : "tarjetas"}</div>
+              </div>
+              <div style={{textAlign:"right",whiteSpace:"nowrap"}}>
+                {p.tarjetas > 0 ? <>
+                  <div style={{fontWeight:800,fontSize:18,color:"#1a472a"}}>{p.totalNet} pts</div>
+                  <div style={{fontSize:14.5,color:"#4b5563"}}>{pos.get(p.id)}° lugar</div>
+                </> : <div style={{fontSize:14.5,color:"#4b5563"}}>Sin tarjetas</div>}
+              </div>
+              <span style={{color:"#4b5563",display:"flex"}}><Icono n="chevron" size={22} sw={2.2} /></span>
             </div>
-            <div style={{fontWeight:700,marginTop:8,color:"#1a472a"}}>{p.name}</div>
-            <div style={{display:"flex",gap:16,marginTop:8}}>
-              <div><div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase"}}>HCP</div><div style={{fontWeight:700,color:"#4a6741"}}>{year >= 2026 ? (hcp2026[p.id]?.inicial ?? p.handicap) : p.handicap}</div></div>
-              <div><div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase"}}>Tarj.</div><div style={{fontWeight:700,color:"#4a6741"}}>{p.tarjetas}</div></div>
-              <div><div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase"}}>Puntos</div><div style={{fontWeight:700,color:"#4a6741"}}>{p.totalNet}</div></div>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -2032,54 +2214,44 @@ function Players({rankings, nav, year, hcp2026}) {
 function HcpEvolutionCard({ history, handicap }) {
   const availYears = [...new Set(history.map(h=>h.year))].sort();
   const lastHcp = history[history.length-1]?.hcp;
+  const colorDe = (y) => y === 2025 ? "#1a472a" : "#2f5f9e";
 
   return (
     <div style={S.card}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,flexWrap:"wrap",gap:8}}>
-        <h2 style={{...S.cardTitle,margin:0}}>📉 Evolución del Handicap</h2>
-        {availYears.length > 1 && (
-          <div style={{display:"flex",gap:10,alignItems:"center"}}>
-            {availYears.map(y => (
-              <span key={y} style={{display:"flex",alignItems:"center",gap:4,fontSize:11,color:"#6b7280"}}>
-                <span style={{width:9,height:9,borderRadius:"50%",
-                  backgroundColor:y===2025?"#1a472a":"#2563eb",display:"inline-block"}}/>
-                {y}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      <h2 style={{...S.cardTitle,margin:"0 0 2px"}}>Evolución del handicap</h2>
+      <div style={{fontSize:12,color:"#4b5563",marginBottom:10}}>HCP después de cada ronda jugada. Hoy: <b style={{color:"#92400e"}}>{lastHcp}</b></div>
       <HcpChart history={history} inicial={handicap} />
-      <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:10,alignItems:"flex-end"}}>
-        {history.map((h,i) => {
-          const isLast = i===history.length-1;
-          const is25 = h.year===2025;
-          const isIni = h.isInicial || h.roundName?.includes("Inicial");
-          return (
-            <div key={i} style={{textAlign:"center",padding:"5px 9px",borderRadius:8,minWidth:50,
-              backgroundColor: isLast?(is25?"#1a472a":"#1d4ed8"):isIni?"transparent":"#f9fafb",
-              border: isLast?"none":isIni?`2px dashed ${is25?"#1a472a":"#2563eb"}`:`1px solid ${is25?"#d1fae5":"#dbeafe"}`}}>
-              <div style={{fontSize:9,marginBottom:1,
-                color:isLast?"rgba(255,255,255,0.7)":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#374151":"#1d4ed8"),
-                whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:65}}>
-                {isIni ? ("Ini." + ((h.roundName.match(/20\d\d/) || [h.year])[0])) : rondaCorta(h.roundName)}
-              </div>
-              <div style={{fontSize:15,fontWeight:800,color:isLast?"#fff":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#1a472a":"#1d4ed8")}}>{h.hcp}</div>
+      {availYears.map(y => {
+        const delAnio = history.map((h, i) => ({ h, i })).filter(x => x.h.year === y);
+        return (
+          <div key={y} className="denso" style={{marginTop:14}}>
+            <div style={{display:"flex",alignItems:"center",gap:6,fontSize:15,fontWeight:800,color:colorDe(y),marginBottom:6}}>
+              <span style={{width:11,height:11,borderRadius:"50%",backgroundColor:colorDe(y)}} />Temporada {y}
             </div>
-          );
-        })}
-      </div>
-      <div style={{fontSize:11,color:"#6b7280",marginTop:8}}>
-        ◇ HCP Inicial · ● HCP después de cada ronda
-        {availYears.length > 1 && (" · 🟢 2025 · 🔵 " + availYears.filter(y => y >= 2026).join("–"))}
-        {" · ⭐ último = "}<b>{lastHcp}</b>
-      </div>
+            <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+              {delAnio.map(({ h, i }) => {
+                const isLast = i===history.length-1;
+                const isIni = h.isInicial || h.roundName?.includes("Inicial");
+                return (
+                  <div key={i} style={{textAlign:"center",padding:"6px 4px",borderRadius:8,minWidth:54,
+                    backgroundColor: isLast?colorDe(y):isIni?"transparent":"#f9fafb",
+                    border: isLast?`2px solid ${colorDe(y)}`:isIni?`2px dashed ${colorDe(y)}`:"1px solid #d1d5db"}}>
+                    <div style={{fontSize:13,color:isLast?"#fff":"#374151",whiteSpace:"nowrap"}}>{isIni ? "Inicial" : rondaCorta(h.roundName)}</div>
+                    <div style={{fontSize:18,fontWeight:800,color:isLast?"#fff":colorDe(y)}}>{h.hcp}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      <div style={{fontSize:12,color:"#4b5563",marginTop:12}}>Borde punteado: HCP inicial de la temporada. Recuadro lleno: HCP de hoy.</div>
     </div>
   );
 }
 
 // ======== ROUND HISTORY CARD (proper component — useState here, not in IIFE) ========
-function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026 }) {
+function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026, isAdmin }) {
   // Por id de ronda: unico, asi que un empate de puntaje no confunde el descarte
   const bestRids = useMemo(() => {
     const arr = roundHistory.map(rh => ({ rid: rh.rid, v: rh.netPts }));
@@ -2087,9 +2259,11 @@ function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026
     return new Set(arr.sort((a, b) => b.v - a.v).slice(0, 7).map(x => x.rid));
   }, [roundHistory]);
   const [openRound, setOpenRound] = useState(null);
+  const fechaCorta = (d) => fechaLocal(d).toLocaleDateString("es-CL",{day:"numeric",month:"short"});
   return (
     <div style={S.card}>
-      <h2 style={S.cardTitle}>📋 Detalle por Ronda</h2>
+      <h2 style={{...S.cardTitle,margin:"0 0 2px"}}>Detalle por ronda</h2>
+      <div style={{fontSize:12,color:"#4b5563",marginBottom:8}}>Toca una ronda para ver la tarjeta. ★ cuenta para el ranking.</div>
       {roundHistory.map((rh, ri) => {
         const r = rounds.find(x=>x.id===rh.rid);
         const holes = r?.scores?.[pid] || [];
@@ -2100,56 +2274,27 @@ function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026
         }));
         const isOpen = openRound === rh.rid;
         const isBest = bestRids.has(rh.rid);
+        const alternar = () => setOpenRound(isOpen?null:rh.rid);
         return (
-          <div key={rh.rid} style={{borderBottom:"1px solid #f3f4f6"}}>
-            <div style={{display:"flex",alignItems:"center",padding:"10px 4px",cursor:"pointer",gap:8}}
-              onClick={()=>setOpenRound(isOpen?null:rh.rid)}>
-              <span style={{fontSize:12,color:"#6b7280",width:14}}>{isOpen?"▼":"▶"}</span>
+          <div key={rh.rid} style={{borderBottom:"1px solid #e5e7eb"}}>
+            <div role="button" tabIndex={0} aria-expanded={isOpen} onClick={alternar}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } }}
+              style={{display:"flex",alignItems:"center",padding:"10px 2px",minHeight:64,cursor:"pointer",gap:10}}>
               <div style={{flex:1,minWidth:0}}>
-                <div style={{fontWeight:600,fontSize:13,color:"#1a472a"}}>{rh.name}</div>
-                {(rh.playedAt || rh.loadedAt) && (
-                  <div style={{fontSize:10,color:"#6b7280",marginTop:1}}>
-                    {rh.playedAt && <>{!rh.playedExact && <span title="Fecha de la ronda, no individual">~</span>}🗓 jugado {fechaLocal(rh.playedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}</>}
-                    {rh.playedAt && rh.loadedAt && <span style={{margin:"0 4px"}}>·</span>}
-                    {rh.loadedAt && <>{rh.loadSource==="pending"?"📱":"⌨️"} cargado {new Date(rh.loadedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}</>}
-                  </div>
-                )}
+                <div style={{fontWeight:700,fontSize:16.5,color:"#1a472a"}}>{isBest ? "★ " : ""}{rh.name}</div>
+                <div style={{fontSize:14.5,color:"#4b5563"}}>
+                  {rh.playedAt && <>{!rh.playedExact && <span title="Fecha de la ronda, no individual">~</span>}{fechaCorta(rh.playedAt)} · </>}
+                  {rh.strokes} golpes
+                  {isAdmin && rh.loadedAt && <> · cargada {new Date(rh.loadedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})} {rh.loadSource==="pending"?"📱":"⌨️"}</>}
+                </div>
               </div>
-              {isBest && <span style={{fontSize:10,padding:"1px 6px",borderRadius:8,backgroundColor:"#f0f7f0",color:"#1a472a",fontWeight:700}}>⭐ Best</span>}
-              <span style={{fontSize:12,color:"#6b7280"}}>{rh.strokes} golpes</span>
-              <span style={{fontWeight:800,fontSize:15,color:"#1a472a",minWidth:28,textAlign:"right"}}>{rh.netPts} pts</span>
+              <div style={{fontWeight:800,fontSize:19,color:"#1a472a",whiteSpace:"nowrap"}}>{rh.netPts} pts</div>
+              <span style={{color:"#4b5563",display:"flex",transform:isOpen?"rotate(180deg)":"none",transition:"transform 0.15s"}}><Icono n="abajo" size={22} sw={2.2} /></span>
             </div>
             {isOpen && holes.length > 0 && (
-              <div style={{overflowX:"auto",paddingBottom:10,backgroundColor:"#f8fdf8",borderRadius:6,margin:"0 0 4px"}}>
-                <table style={{...S.tbl,fontSize:10,minWidth:500}}>
-                  <thead><tr>
-                    <td style={{...S.tdS,fontWeight:700,color:"#6b7280",width:48,fontSize:10}}>Hoyo</td>
-                    {COURSE.pars.map((_,j)=><td key={j} style={{...S.tdS,fontSize:10,color:"#6b7280"}}>{j+1}</td>)}
-                    <td style={{...S.tdS,fontWeight:700,fontSize:10}}>TOT</td>
-                  </tr></thead>
-                  <tbody>
-                    <tr>
-                      <td style={{...S.tdS,fontWeight:600,color:"#6b7280",fontSize:10}}>Par</td>
-                      {COURSE.pars.map((par,j)=><td key={j} style={{...S.tdS,fontSize:10}}>{par}</td>)}
-                      <td style={{...S.tdS,fontWeight:700,fontSize:10}}>{PAR_TOTAL}</td>
-                    </tr>
-                    <tr>
-                      <td style={{...S.tdS,fontWeight:600,color:"#6b7280",fontSize:10}}>Golpes</td>
-                      {details.map((d,j)=>(
-                        <td key={j} style={{...S.tdS,color:scoreColor(d.strokes,d.par),fontWeight:700,fontSize:11}}>{d.strokes||"-"}</td>
-                      ))}
-                      <td style={{...S.tdS,fontWeight:700,fontSize:10}}>{rh.strokes}</td>
-                    </tr>
-                    <tr>
-                      <td style={{...S.tdS,fontWeight:600,color:"#6b7280",fontSize:10}}>Neto</td>
-                      {details.map((d,j)=>(
-                        <td key={j} style={{...S.tdS,fontSize:10,fontWeight:600,
-                          color:d.netPts>=2?"#1a472a":d.netPts===1?"#6b7280":"#6b7280"}}>{d.netPts}</td>
-                      ))}
-                      <td style={{...S.tdS,fontWeight:800,color:"#1a472a",fontSize:11}}>{rh.netPts}</td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div style={{padding:"0 0 12px"}}>
+                <TarjetaHoyos golpes={details.map(d => d.strokes)} puntos={details.map(d => d.netPts)} />
+                <LeyendaGolpes />
               </div>
             )}
           </div>
@@ -2160,7 +2305,9 @@ function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026
 }
 
 // ======== PLAYER DETAIL ========
-function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, players}) {
+function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, players, isAdmin}) {
+  // Celular: la ficha se ve por pestañas (antes eran cinco secciones seguidas, unas cuatro pantallas)
+  const [sec, setSec] = useState("resumen");
   const p = rankings.find(x=>x.id===pid);
   if (!p) return <div style={S.empty}>Jugador no encontrado</div>;
   const hcpInicial = year >= 2026 ? (hcp2026[pid]?.inicial ?? p.handicap) : p.handicap;
@@ -2253,110 +2400,127 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
   const months = Object.keys(p.netByMonth || {});
   const maxAvg = Math.max(...stats.holeAverages.filter(Boolean), 1);
 
+  const secClase = (k) => `ficha-sec${sec === k ? " activa" : ""}`;
   return (
     <div style={S.view}>
-      <button style={S.back} onClick={()=>nav("players")}>← Jugadores</button>
-      <div style={{display:"flex",alignItems:"center",gap:16,marginBottom:24}}>
-        <div style={{...S.avatar,width:56,height:56,fontSize:24}}>{p.name.charAt(0)}</div>
-        <div>
-          <h1 style={{...S.title,margin:0}}>{p.name}</h1>
-          <p style={{...S.sub,margin:"4px 0 0"}}>
-            HCP Inicial {hcpInicial}
-            {p.currentHcp != null && p.currentHcp !== hcpInicial && (
-              <span style={{marginLeft:8,padding:"2px 8px",borderRadius:10,backgroundColor:"#fef3c7",color:"#92400e",fontWeight:700,fontSize:12}}>
-                HCP Actual ★ {p.currentHcp}
-              </span>
-            )}
-            {p.currentHcp != null && p.currentHcp === hcpInicial && (
-              <span style={{marginLeft:8,padding:"2px 8px",borderRadius:10,backgroundColor:"#f0f7f0",color:"#1a472a",fontWeight:700,fontSize:12}}>
-                HCP Actual ★ {p.currentHcp}
-              </span>
-            )}
-            {" · "}{p.tarjetas} tarjetas · Ranking #{rankings.indexOf(p)+1}
-          </p>
-        </div>
+      <button style={S.back} className="solo-escritorio" onClick={()=>nav("players")}>← Jugadores</button>
+      <div style={{marginBottom:14}}>
+        <h1 style={{...S.title,margin:0}}>{p.name}</h1>
+        <p style={{...S.sub,margin:"4px 0 0"}}>
+          {p.tarjetas > 0 ? `${rankings.indexOf(p)+1}° del ranking ${year} · ` : ""}{p.tarjetas} {p.tarjetas === 1 ? "tarjeta" : "tarjetas"} · HCP inicial {hcpInicial}
+        </p>
       </div>
 
-      <div style={S.grid4}>
-        <div style={S.kpi}><div style={S.kpiVal}>{p.totalNet}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} neto` : "Total neto"}</div></div>
-        <div style={S.kpi}><div style={S.kpiVal}>{p.totalGross}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} gross` : "Total gross"}</div></div>
-        <div style={S.kpi}><div style={S.kpiVal}>{p.avgNet?.toFixed(1)}</div><div style={S.kpiLbl}>Prom Neto</div></div>
-        <div style={S.kpi}><div style={{...S.kpiVal,color:"#b8860b"}}>{p.currentHcp ?? hcpInicial}</div><div style={S.kpiLbl}>HCP Actual ★</div></div>
+      <div className="solo-movil-flex denso" role="tablist" style={{gap:6,marginBottom:14}}>
+        {[["resumen","Resumen"],["hcp","Handicap"],["rondas","Rondas"],["hoyos","Hoyos"]].map(([k,l]) => (
+          <button key={k} role="tab" aria-selected={sec===k} onClick={()=>setSec(k)}
+            style={{flex:1,minHeight:48,padding:"8px 2px",borderRadius:12,cursor:"pointer",fontSize:15.5,fontWeight:sec===k?800:600,
+              border:`1px solid ${sec===k?"#1a472a":"#9ca3af"}`,backgroundColor:sec===k?"#1a472a":"#fff",color:sec===k?"#fff":"#1f2937"}}>{l}</button>
+        ))}
+      </div>
+
+      <div className={secClase("resumen")}>
+        <div style={S.grid4}>
+          <div style={S.kpi}><div style={S.kpiVal}>{p.totalNet}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} neto` : "Total neto"}</div></div>
+          <div style={S.kpi}><div style={S.kpiVal}>{p.totalGross}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} gross` : "Total gross"}</div></div>
+          <div style={S.kpi}><div style={S.kpiVal}>{p.avgNet?.toFixed(1)}</div><div style={S.kpiLbl}>Promedio neto</div></div>
+          <div style={S.kpi}><div style={{...S.kpiVal,color:"#8a6508"}}>{p.currentHcp ?? hcpInicial}</div><div style={S.kpiLbl}>HCP actual</div></div>
+        </div>
+
+        {/* Puntos por ronda */}
+        <div style={S.card}>
+          <h2 style={{...S.cardTitle,margin:"0 0 2px"}}>Puntos por ronda</h2>
+          <div style={{fontSize:12,color:"#4b5563",marginBottom:10}}>★ cuenta para el ranking.</div>
+          <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+            <th style={{...S.th,textAlign:"left"}}>Ronda</th><th style={S.th}>Golpes</th><th style={S.th}>Gross</th><th style={{...S.th,color:"#1a472a"}}>Neto</th>
+          </tr></thead><tbody>
+            {months.map(m => {
+              const s = p.strokesByMonth[m];
+              const g = p.grossByMonth[m];
+              const n = p.netByMonth[m];
+              if (!s && !g && !n) return null;
+              const isBest = n && (p.best7NetLabels ? p.best7NetLabels.has(m) : p.best7Net.includes(n));
+              return (
+                <tr key={m} style={{...S.tr, backgroundColor: isBest ? "#f0f7f0" : "transparent"}}>
+                  <td style={{...S.td,textAlign:"left",fontWeight:500,whiteSpace:"normal"}}>{m} {isBest ? "★" : ""}</td>
+                  <td style={S.td}>{s||"-"}</td>
+                  <td style={S.td}>{g||"-"}</td>
+                  <td style={{...S.td,fontWeight:isBest?800:500,color:isBest?"#1a472a":"#4a6741"}}>{n||"-"}</td>
+                </tr>
+              );
+            }).filter(Boolean)}
+            <tr style={{...S.tr,fontWeight:700,backgroundColor:"#e8f5e8"}}>
+              <td style={{...S.td,textAlign:"left"}}>MEJORES {mejoresAnio(year)}</td>
+              <td style={S.td}>-</td>
+              <td style={S.td}>{p.totalGross}</td>
+              <td style={{...S.td,color:"#1a472a",fontSize:18}}>{p.totalNet}</td>
+            </tr>
+            <tr style={{...S.tr,fontWeight:600}}>
+              <td style={{...S.td,textAlign:"left",color:"#4b5563",whiteSpace:"normal"}}>Total ({p.tarjetas} tarj.)</td>
+              <td style={{...S.td,color:"#4b5563"}}>{Object.values(p.strokesByMonth).reduce((a,b)=>a+b,0)}</td>
+              <td style={{...S.td,color:"#4b5563"}}>{p.totalGrossAll}</td>
+              <td style={{...S.td,color:"#4b5563"}}>{p.totalNetAll}</td>
+            </tr>
+          </tbody></table></div>
+        </div>
       </div>
 
       {/* HCP Evolution — proper subcomponent to avoid hooks-in-IIFE bug */}
-      {fullHcpHistory.length > 0 && (
-        <HcpEvolutionCard history={fullHcpHistory} handicap={p.handicap} />
-      )}
-
-      {/* Monthly breakdown */}
-      <div style={S.card}>
-        <h2 style={S.cardTitle}>Puntos por Mes</h2>
-        <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
-          <th style={{...S.th,textAlign:"left"}}>Mes</th><th style={S.th}>Golpes</th><th style={S.th}>Gross</th><th style={{...S.th,color:"#1a472a"}}>Neto</th>
-        </tr></thead><tbody>
-          {months.map(m => {
-            const s = p.strokesByMonth[m];
-            const g = p.grossByMonth[m];
-            const n = p.netByMonth[m];
-            if (!s && !g && !n) return null;
-            const isBest = n && (p.best7NetLabels ? p.best7NetLabels.has(m) : p.best7Net.includes(n));
-            return (
-              <tr key={m} style={{...S.tr, backgroundColor: isBest ? "#f0f7f0" : "transparent"}}>
-                <td style={{...S.td,textAlign:"left",fontWeight:500}}>{m} {isBest ? "⭐" : ""}</td>
-                <td style={S.td}>{s||"-"}</td>
-                <td style={S.td}>{g||"-"}</td>
-                <td style={{...S.td,fontWeight:isBest?800:500,color:isBest?"#1a472a":"#4a6741"}}>{n||"-"}</td>
-              </tr>
-            );
-          }).filter(Boolean)}
-          <tr style={{...S.tr,fontWeight:700,backgroundColor:"#e8f5e8"}}>
-            <td style={{...S.td,textAlign:"left"}}>MEJORES {mejoresAnio(year)}</td>
-            <td style={S.td}>-</td>
-            <td style={S.td}>{p.totalGross}</td>
-            <td style={{...S.td,color:"#1a472a",fontSize:16}}>{p.totalNet}</td>
-          </tr>
-          <tr style={{...S.tr,fontWeight:600}}>
-            <td style={{...S.td,textAlign:"left",color:"#6b7280"}}>Total ({p.tarjetas} tarj.)</td>
-            <td style={{...S.td,color:"#6b7280"}}>{Object.values(p.strokesByMonth).reduce((a,b)=>a+b,0)}</td>
-            <td style={{...S.td,color:"#6b7280"}}>{p.totalGrossAll}</td>
-            <td style={{...S.td,color:"#6b7280"}}>{p.totalNetAll}</td>
-          </tr>
-        </tbody></table></div>
+      <div className={secClase("hcp")}>
+        {fullHcpHistory.length > 0 && (
+          <HcpEvolutionCard history={fullHcpHistory} handicap={p.handicap} />
+        )}
       </div>
 
       {/* Round by Round detail */}
-      {stats.roundHistory.length > 0 && (
-        <RoundHistoryCard roundHistory={stats.roundHistory} rounds={rounds} pid={pid} p={p} year={year} players={players} hcp2026={hcp2026} />
-      )}
-
-      {/* Score Distribution */}
-      <div style={S.card}>
-        <h2 style={S.cardTitle}>Distribución de Scores</h2>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap",justifyContent:"center"}}>
-          {[{l:"Eagle+",c:stats.eagles,clr:"#eab308"},{l:"Birdie",c:stats.birdies,clr:"#22c55e"},{l:"Par",c:stats.pars,clr:"#94a3b8"},{l:"Bogey",c:stats.bogeys,clr:"#3b82f6"},{l:"Dbl+",c:stats.doubles,clr:"#ef4444"}].map(x=>(
-            <div key={x.l} style={{textAlign:"center",padding:"12px 16px",minWidth:65,backgroundColor:"#f9fafb",borderRadius:10}}>
-              <div style={{width:12,height:12,borderRadius:"50%",backgroundColor:x.clr,margin:"0 auto 6px"}}></div>
-              <div style={{fontSize:22,fontWeight:800}}>{x.c}</div>
-              <div style={{fontSize:10,color:"#6b7280",fontWeight:600,textTransform:"uppercase"}}>{x.l}</div>
-              <div style={{fontSize:10,color:"#6b7280"}}>{stats.holesPlayed?((x.c/stats.holesPlayed)*100).toFixed(0)+"%":"-"}</div>
-            </div>
-          ))}
-        </div>
+      <div className={secClase("rondas")}>
+        {stats.roundHistory.length > 0 ? (
+          <RoundHistoryCard roundHistory={stats.roundHistory} rounds={rounds} pid={pid} p={p} year={year} players={players} hcp2026={hcp2026} isAdmin={isAdmin} />
+        ) : (
+          <div style={{...S.card,...S.empty,padding:"36px 12px"}} className="solo-movil">Sin tarjetas en {year}.</div>
+        )}
       </div>
 
-      {/* Hole Averages */}
-      <div style={S.card}>
-        <h2 style={S.cardTitle}>Promedio por Hoyo (Golpes)</h2>
-        <div style={{display:"flex",gap:3,alignItems:"flex-end",height:140}}>
-          {stats.holeAverages.map((avg,i) => (
-            <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",height:"100%",justifyContent:"flex-end"}}>
-              <div style={{fontSize:9,color:"#6b7280",marginBottom:3,fontWeight:600}}>{avg>0?avg.toFixed(1):"-"}</div>
-              <div style={{width:"100%",maxWidth:24,borderRadius:"3px 3px 0 0",backgroundColor:scoreColor(Math.round(avg),COURSE.pars[i]),height:avg>0?`${(avg/(maxAvg+1))*100}%`:"0%",minHeight:2,transition:"height 0.3s"}}></div>
-              <div style={{fontSize:10,fontWeight:700,marginTop:4,color:"#374151"}}>{i+1}</div>
-              <div style={{fontSize:8,color:"#6b7280"}}>P{COURSE.pars[i]}</div>
-            </div>
-          ))}
+      <div className={secClase("hoyos")}>
+        {/* Score Distribution */}
+        <div style={S.card}>
+          <h2 style={S.cardTitle}>Distribución de resultados</h2>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(88px,1fr))",gap:8}}>
+            {[{l:"Eagle o mejor",c:stats.eagles,clr:"#8a6508"},{l:"Birdie",c:stats.birdies,clr:"#1f6f43"},{l:"Par",c:stats.pars,clr:"#1f2937"},{l:"Bogey",c:stats.bogeys,clr:"#2f5f9e"},{l:"Doble o más",c:stats.doubles,clr:"#9b2c2c"}].map(x=>(
+              <div key={x.l} style={{textAlign:"center",padding:"12px 4px",backgroundColor:"#f9fafb",borderRadius:10}}>
+                <div style={{width:12,height:12,borderRadius:"50%",backgroundColor:x.clr,margin:"0 auto 6px"}}></div>
+                <div style={{fontSize:24,fontWeight:800}}>{x.c}</div>
+                <div style={{fontSize:13,color:"#374151",fontWeight:600}}>{x.l}</div>
+                <div style={{fontSize:13,color:"#4b5563"}}>{stats.holesPlayed?((x.c/stats.holesPlayed)*100).toFixed(0)+"%":"-"}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Hole Averages: dos filas (ida y vuelta) para que las 18 barras quepan en el celular */}
+        <div style={S.card}>
+          <h2 style={S.cardTitle}>Promedio de golpes por hoyo</h2>
+          <div className="denso" style={{display:"grid",gap:16}}>
+            {[0, 9].map(desde => (
+              <div key={desde}>
+                <div style={{fontSize:14,fontWeight:700,color:"#374151",marginBottom:4}}>{desde ? "Vuelta" : "Ida"}</div>
+                <div style={{display:"flex",gap:4,alignItems:"flex-end",height:150}}>
+                  {stats.holeAverages.slice(desde, desde + 9).map((avg, k) => {
+                    const i = desde + k;
+                    return (
+                      <div key={i} style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",alignItems:"center",height:"100%",justifyContent:"flex-end"}}>
+                        <div style={{fontSize:13,color:"#1f2937",marginBottom:3,fontWeight:700}}>{avg>0?avg.toFixed(1):"-"}</div>
+                        <div style={{width:"100%",maxWidth:34,borderRadius:"4px 4px 0 0",backgroundColor:scoreColor(Math.round(avg),COURSE.pars[i]),height:avg>0?`${(avg/(maxAvg+1))*100}%`:"0%",minHeight:2,transition:"height 0.3s"}}></div>
+                        <div style={{fontSize:15,fontWeight:800,marginTop:4,color:"#1f2937"}}>{i+1}</div>
+                        <div style={{fontSize:12.5,color:"#4b5563",whiteSpace:"nowrap"}}>P{COURSE.pars[i]}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+          <LeyendaGolpes />
         </div>
       </div>
     </div>
@@ -2364,8 +2528,10 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
 }
 
 // ======== COMPARE ========
+// Mismos tonos de las líneas del gráfico, más oscuros para que el nombre en blanco se lea
+const COLORES_CMP_FUERTES = ["#1f6f43","#2f5f9e","#8a6508","#9b2c2c"];
 function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp2026}) {
-  const colors = ["#22c55e","#3b82f6","#eab308","#ef4444"];
+  const colors = ["#3f6d4e","#4a6a94","#8a6508","#a8322d"];
   const toggle = pid => {
     if (cmpIds.includes(pid)) setCmpIds(cmpIds.filter(x=>x!==pid));
     else if (cmpIds.length < 4) setCmpIds([...cmpIds, pid]);
@@ -2420,11 +2586,11 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
       else for (const [full,abbr] of Object.entries(monthMap)) {
         if ((r.name.includes(full)||r.name.includes(abbr)) && gb[abbr]!=null) { hcp=36-gb[abbr]; break; }
       }
-      if (hcp!==null) hcpHistory.push({roundName:r.name, hcp});
+      if (hcp!==null) hcpHistory.push({roundName:r.name, hcp, year:2025});
     });
     r2026.forEach((r,rIdx) => {
       if (!r.scores?.[pid]) return;
-      hcpHistory.push({roundName:r.name, hcp:calcDynamicHcp(pid,r.id,r2026,players,hcp2026)});
+      hcpHistory.push({roundName:r.name, hcp:calcDynamicHcp(pid,r.id,r2026,players,hcp2026), year:roundYear(r)});
     });
 
     return {...p, color:colors[ci], holeAverages:holeAvg.map((s,i)=>holeCounts[i]?s/holeCounts[i]:0), ptsPerRound, hcpHistory};
@@ -2438,13 +2604,13 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
   // SVG points chart
   const PointsChart = () => {
     if (!compared.length || !sortedRounds.length) return null;
-    const W=500, H=120, PAD=10;
+    const W=360, H=190, PAD=18;
     const maxPts = Math.max(...compared.flatMap(c=>c.ptsPerRound.map(x=>x.cumPts)), 1);
     const xStep = (W-PAD*2) / Math.max(sortedRounds.length-1, 1);
     const yScale = v => PAD + ((maxPts-v)/(maxPts||1))*(H-PAD*2);
     return (
       <div style={{overflowX:"auto"}}>
-        <svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",minWidth:320,height:H}}>
+        <svg viewBox={`0 0 ${W+30} ${H}`} style={{width:"100%",maxWidth:640,height:"auto",display:"block"}}>
           {compared.map(c => {
             const pts = c.ptsPerRound;
             if (!pts.length) return null;
@@ -2461,7 +2627,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
                   return (
                     <g key={i}>
                       <circle cx={PAD+rIdx*xStep} cy={yScale(cumPts)} r={isLast?5:3} fill={c.color} stroke="#fff" strokeWidth="1.5"/>
-                      {isLast && <text x={PAD+rIdx*xStep+6} y={yScale(cumPts)+4} fontSize="9" fill={c.color} fontWeight="bold">{cumPts}</text>}
+                      {isLast && <text x={PAD+rIdx*xStep+6} y={yScale(cumPts)+4} fontSize="12" fill={c.color} fontWeight="bold">{cumPts}</text>}
                     </g>
                   );
                 })}
@@ -2470,8 +2636,8 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
           })}
           {/* X axis labels */}
           {sortedRounds.map((r,i) => (
-            <text key={i} x={PAD+i*xStep} y={H-1} textAnchor="middle" fontSize="9" fill="#4b5563">
-              {r.name.split(" - ")[0]}
+            <text key={i} x={PAD+i*xStep} y={H-1} textAnchor="middle" fontSize="12" fill="#4b5563">
+              {rondaCorta(r.name)}
             </text>
           ))}
         </svg>
@@ -2484,39 +2650,50 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
     if (!compared.length) return null;
     const allHcps = compared.flatMap(c=>c.hcpHistory.map(h=>h.hcp));
     if (!allHcps.length) return null;
-    const W=500, H=100, PAD=10;
-    const allLabels = [...new Set(compared.flatMap(c=>c.hcpHistory.map(h=>h.roundName)))];
+    const W=360, H=170, PAD=18;
+    // Eje en orden de fecha y con 2025 y 2026 separados (antes "T1" de ambos años caía en el mismo punto)
+    const clave = (h) => `${h.year}|${h.roundName}`;
+    const usadas = new Set(compared.flatMap(c=>c.hcpHistory.map(clave)));
+    const allLabels = [...new Set(allSorted.map(r => `${roundYear(r)}|${r.name}`))].filter(k => usadas.has(k));
+    const cambioAnio = allLabels.map((k,i) => i > 0 && k.split("|")[0] !== allLabels[i-1].split("|")[0] ? i : -1).filter(i => i > 0);
     const min=Math.max(0,Math.min(...allHcps)-2), max=Math.max(...allHcps)+2;
     const xStep=(W-PAD*2)/Math.max(allLabels.length-1,1);
     const yScale=v=>PAD+((max-v)/(max-min||1))*(H-PAD*2);
     return (
       <div style={{overflowX:"auto"}}>
-        <svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",minWidth:320,height:H}}>
+        <svg viewBox={`0 0 ${W+30} ${H}`} style={{width:"100%",maxWidth:640,height:"auto",display:"block"}}>
           {compared.map(c => {
             if (!c.hcpHistory.length) return null;
-            const pts = c.hcpHistory.map(({roundName,hcp})=>{
-              const idx=allLabels.indexOf(roundName);
-              return `${PAD+idx*xStep},${yScale(hcp)}`;
+            const pts = c.hcpHistory.map((h)=>{
+              const idx=allLabels.indexOf(clave(h));
+              return `${PAD+idx*xStep},${yScale(h.hcp)}`;
             }).join(" ");
             return (
               <g key={c.id}>
                 <polyline points={pts} fill="none" stroke={c.color} strokeWidth="2" strokeLinejoin="round"/>
-                {c.hcpHistory.map(({roundName,hcp},i)=>{
-                  const idx=allLabels.indexOf(roundName);
+                {c.hcpHistory.map((h,i)=>{
+                  const hcp=h.hcp;
+                  const idx=allLabels.indexOf(clave(h));
                   const isLast=i===c.hcpHistory.length-1;
                   return (
                     <g key={i}>
                       <circle cx={PAD+idx*xStep} cy={yScale(hcp)} r={isLast?5:3} fill={c.color} stroke="#fff" strokeWidth="1.5"/>
-                      {isLast && <text x={PAD+idx*xStep+6} y={yScale(hcp)+4} fontSize="9" fill={c.color} fontWeight="bold">{hcp}</text>}
+                      {isLast && <text x={PAD+idx*xStep+6} y={yScale(hcp)+4} fontSize="12" fill={c.color} fontWeight="bold">{hcp}</text>}
                     </g>
                   );
                 })}
               </g>
             );
           })}
-          {allLabels.map((l,i)=>(
-            <text key={i} x={PAD+i*xStep} y={H-1} textAnchor="middle" fontSize="9" fill="#4b5563">
-              {l.split(" - ")[0]}
+          {cambioAnio.map(i => (
+            <g key={"a"+i}>
+              <line x1={PAD+(i-0.5)*xStep} y1={4} x2={PAD+(i-0.5)*xStep} y2={H-16} stroke="#9ca3af" strokeWidth="1.5" strokeDasharray="3,3" />
+              <text x={PAD+(i-0.5)*xStep+4} y={12} fontSize="12" fontWeight="700" fill="#4b5563">{allLabels[i].split("|")[0]}</text>
+            </g>
+          ))}
+          {allLabels.map((l,i)=>(allLabels.length <= 13 || i % 2 === 0) && (
+            <text key={i} x={PAD+i*xStep} y={H-1} textAnchor="middle" fontSize="12" fill="#4b5563">
+              {rondaCorta(l.split("|")[1])}
             </text>
           ))}
         </svg>
@@ -2526,13 +2703,13 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
 
   return (
     <div style={S.view}>
-      <div style={S.hdr}><h1 style={S.title}>Comparar Jugadores</h1><p style={S.sub}>Selecciona hasta 4</p></div>
+      <div style={S.hdr}><h1 style={S.title}>Comparar Jugadores</h1><p style={S.sub}>Elige de 2 a 4 jugadores{cmpIds.length ? ` · llevas ${cmpIds.length}` : ""}</p></div>
       <div style={S.card}>
-        <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-          {rankings.map(p => {
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(140px,1fr))",gap:8}}>
+          {[...rankings].sort((a,b)=>a.name.localeCompare(b.name,"es")).map(p => {
             const idx = cmpIds.indexOf(p.id);
             const sel = idx >= 0;
-            return <button key={p.id} style={{...S.chip,...(sel?{backgroundColor:colors[idx],color:"#fff",borderColor:colors[idx]}:{})}} onClick={()=>toggle(p.id)}>{p.name}</button>;
+            return <button key={p.id} aria-pressed={sel} style={{...S.chip,borderRadius:12,textAlign:"left",padding:"8px 12px",lineHeight:1.2,...(sel?{backgroundColor:COLORES_CMP_FUERTES[idx],color:"#fff",borderColor:COLORES_CMP_FUERTES[idx],fontWeight:700}:{})}} onClick={()=>toggle(p.id)}>{sel ? "✓ " : ""}{p.name}</button>;
           })}
         </div>
       </div>
@@ -2542,7 +2719,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
           {/* Points accumulated per round */}
           <div style={S.card}>
             <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:10,alignItems:"center"}}>
-              <h2 style={{...S.cardTitle,margin:0}}>📈 Puntos Netos Acumulados por Ronda</h2>
+              <h2 style={{...S.cardTitle,margin:0}}>Puntos Netos Acumulados por Ronda</h2>
               <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
                 {compared.map(c=>(
                   <div key={c.id} style={{display:"flex",alignItems:"center",gap:5,fontSize:12}}>
@@ -2558,7 +2735,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
           {/* HCP evolution comparison */}
           <div style={S.card}>
             <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:10,alignItems:"center"}}>
-              <h2 style={{...S.cardTitle,margin:0}}>📉 Evolución HCP</h2>
+              <h2 style={{...S.cardTitle,margin:0}}>Evolución HCP</h2>
               <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
                 {compared.map(c=>(
                   <div key={c.id} style={{display:"flex",alignItems:"center",gap:5,fontSize:12}}>
@@ -2652,6 +2829,20 @@ function compressPhotoForDB(dataUrl) {
 }
 
 // ======== PLAYER PHOTO UPLOAD (jugadores) ========
+// Aviso (no bloquea): la temporada del año en curso ya cerró
+function AvisoTemporadaCerrada() {
+  const y = new Date().getFullYear();
+  const fin = temporadaDe(y)?.fin || (y === 2026 ? "2026-12-07" : `${y}-12-31`);
+  const h = new Date();
+  const hoy = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}-${String(h.getDate()).padStart(2, "0")}`;
+  if (hoy <= fin) return null;
+  return (
+    <div role="note" style={{backgroundColor:"#fffbeb",border:"1px solid #d9c48f",borderLeft:"5px solid #a66a1f",borderRadius:10,padding:"12px 14px",marginBottom:16,fontSize:16,color:"#7c2d12",lineHeight:1.4}}>
+      <b>La temporada {y} cerró el {fechaLocal(fin).toLocaleDateString("es-CL",{day:"numeric",month:"long"})}.</b> Envía una tarjeta solo si se jugó hasta ese día.
+    </div>
+  );
+}
+
 function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }) {
   const [step, setStep] = useState(1);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
@@ -2765,12 +2956,13 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }
     <div style={S.view}>
       <div style={S.hdr}>
         <h1 style={S.title}>Enviar tarjeta</h1>
-        <p style={S.sub}>Paso a paso — si además ingresas los scores, el admin solo tiene que revisarlos</p>
+        <p style={S.sub}>Paso a paso. Si además ingresas los golpes, el admin solo tiene que revisarlos.</p>
       </div>
+      {step === 1 && <AvisoTemporadaCerrada />}
 
       {sent && (
-        <div style={{backgroundColor:"#f0fdf4",border:"1px solid #86efac",borderRadius:10,padding:"14px 18px",marginBottom:16,textAlign:"center"}}>
-          <span style={{color:"#065f46",fontWeight:600,fontSize:14}}>✅ {sent} — el admin la revisará pronto</span>
+        <div style={{backgroundColor:"#f1f7f2",border:"1px solid #a9cdb5",borderRadius:10,padding:"14px 18px",marginBottom:16,textAlign:"center"}}>
+          <span style={{color:"#065f46",fontWeight:700,fontSize:17}}>✅ {sent}. El admin la revisará pronto.</span>
         </div>
       )}
 
@@ -2808,10 +3000,10 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }
       {step === 4 && (
         <>
           <div style={S.card}>
-            <h2 style={S.cardTitle}>📷 Foto de la Tarjeta <span style={{color:"#ef4444",fontSize:12}}>*obligatoria</span></h2>
+            <h2 style={S.cardTitle}>Foto de la Tarjeta <span style={{color:"#a8322d",fontSize:12}}>*obligatoria</span></h2>
             <div style={{padding:"9px 12px",backgroundColor:"#f9fafb",borderRadius:8,fontSize:12,color:"#374151",marginBottom:12}}>
               {selected.map(pid => <div key={pid}><b>{nameOf(pid)}</b> · {roundOf(pid)}</div>)}
-              <div style={{color:"#6b7280",marginTop:4}}>{new Date(date+"T12:00:00").toLocaleDateString("es-CL",{day:"numeric",month:"long",year:"numeric"})}</div>
+              <div style={{color:"#4b5563",marginTop:4}}>{new Date(date+"T12:00:00").toLocaleDateString("es-CL",{day:"numeric",month:"long",year:"numeric"})}</div>
             </div>
             {photo ? (
               <div style={{textAlign:"center"}}>
@@ -2820,33 +3012,33 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }
               </div>
             ) : (
               <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
-                <label style={{flex:1,minWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"20px 12px",borderRadius:10,border:"2px dashed #86efac",backgroundColor:"#f0fdf4",cursor:"pointer",textAlign:"center"}}>
+                <label style={{flex:1,minWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"20px 12px",borderRadius:10,border:"2px dashed #a9cdb5",backgroundColor:"#f1f7f2",cursor:"pointer",textAlign:"center"}}>
                   <span style={{fontSize:32}}>📷</span>
                   <span style={{fontSize:13,fontWeight:600,color:"#1a472a"}}>Sacar foto</span>
-                  <span style={{fontSize:11,color:"#6b7280"}}>Cámara del celular</span>
+                  <span style={{fontSize:11,color:"#4b5563"}}>Cámara del celular</span>
                   <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e=>handlePhoto(e.target.files[0])} />
                 </label>
                 <label style={{flex:1,minWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"20px 12px",borderRadius:10,border:"2px dashed #d1d5db",backgroundColor:"#f9fafb",cursor:"pointer",textAlign:"center"}}>
                   <span style={{fontSize:32}}>🖼️</span>
                   <span style={{fontSize:13,fontWeight:600,color:"#374151"}}>Desde galería</span>
-                  <span style={{fontSize:11,color:"#6b7280"}}>Elegir archivo</span>
+                  <span style={{fontSize:11,color:"#4b5563"}}>Elegir archivo</span>
                   <input type="file" accept="image/*" style={{display:"none"}} onChange={e=>handlePhoto(e.target.files[0])} />
                 </label>
               </div>
             )}
           </div>
           <div style={S.card}>
-            <h2 style={S.cardTitle}>✍️ Scores (opcional)</h2>
+            <h2 style={S.cardTitle}>Golpes hoyo a hoyo (opcional)</h2>
             {!conScores ? (
               <>
-                <p style={{fontSize:12,color:"#6b7280",marginTop:0}}>Si los ingresas, el admin solo los revisa contra la foto en vez de transcribirlos.</p>
-                <button style={{...S.btn,...S.btnS}} onClick={()=>{ setConScores(true); setGrid(g => Object.fromEntries(selected.map(pid => [pid, g[pid] || Array(18).fill(null)]))); }}>Ingresar scores</button>
+                <p style={{fontSize:12,color:"#4b5563",marginTop:0}}>Si los ingresas, el admin solo los revisa contra la foto en vez de transcribirlos.</p>
+                <button style={{...S.btn,...S.btnS}} onClick={()=>{ setConScores(true); setGrid(g => Object.fromEntries(selected.map(pid => [pid, g[pid] || Array(18).fill(null)]))); }}>Ingresar golpes</button>
               </>
             ) : (
               <>
                 <TecladoTarjeta sel={selected} grid={grid} onSet={setCelda} nameOf={nameOf} etiqueta={(pid)=>chipRonda(roundOf(pid))}
                   resumen={<ResumenTarjeta sel={selected} grid={grid} nameOf={nameOf} />} />
-                <button style={{...S.btn,...S.btnS,marginTop:8,fontSize:12}} onClick={()=>{ setConScores(false); setGrid({}); }}>Quitar scores</button>
+                <button style={{...S.btn,...S.btnS,marginTop:8,fontSize:12}} onClick={()=>{ setConScores(false); setGrid({}); }}>Quitar golpes</button>
               </>
             )}
           </div>
@@ -2921,14 +3113,14 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
       <colgroup><col style={{ width: "21%" }} />{Array.from({ length: 9 }, (_, i) => <col key={i} />)}<col style={{ width: "11%" }} /></colgroup>
       <tbody>
         <tr style={{ backgroundColor: "#1a2e1a", color: "#fff" }}>
-          <td style={{ fontSize: 10, padding: "4px 4px", fontWeight: 700 }}>{desde ? "VUELTA" : "IDA"}</td>
+          <td style={{ fontSize: 12, padding: "4px 4px", fontWeight: 700 }}>{desde ? "VUELTA" : "IDA"}</td>
           {Array.from({ length: 9 }, (_, i) => <td key={i} style={{ fontSize: 12, fontWeight: 700, textAlign: "center", padding: "4px 0" }}>{desde + i + 1}</td>)}
-          <td style={{ fontSize: 10, fontWeight: 700, textAlign: "center" }}>{desde ? "IN" : "OUT"}</td>
+          <td style={{ fontSize: 12, fontWeight: 700, textAlign: "center" }}>{desde ? "IN" : "OUT"}</td>
         </tr>
         <tr style={{ backgroundColor: "#f3f4f6" }}>
-          <td style={{ fontSize: 10, padding: "2px 4px", color: "#6b7280" }}>Par</td>
-          {COURSE.pars.slice(desde, desde + 9).map((x, i) => <td key={i} style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{x}</td>)}
-          <td style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
+          <td style={{ fontSize: 12, padding: "2px 4px", color: "#4b5563" }}>Par</td>
+          {COURSE.pars.slice(desde, desde + 9).map((x, i) => <td key={i} style={{ fontSize: 13, textAlign: "center", color: "#4b5563" }}>{x}</td>)}
+          <td style={{ fontSize: 13, textAlign: "center", color: "#4b5563" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
         </tr>
         {sel.map((pid, pi) => {
           const row = grid[pid] || vacio();
@@ -2939,8 +3131,8 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
           return (
             <tr key={pid} style={{ borderTop: "1px solid #e5e7eb", backgroundColor: c.p === pi ? "#f0f7f0" : "#fff" }}>
               <td style={{ padding: "3px 4px", overflow: "hidden" }} onClick={() => setCur({ p: pi, h: desde })}>
-                <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombre}</div>
-                <div style={{ fontSize: 9, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
+                <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombre}</div>
+                <div style={{ fontSize: 12.5, color: "#4b5563", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
                 {etiqueta && !desde && etiqueta(pid)}
               </td>
               {parte.map((v, i) => {
@@ -2952,7 +3144,7 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
                     style={{ textAlign: "center", height: 40, cursor: "pointer", padding: 0,
                       fontSize: 16, fontWeight: 800, color: v === 0 || v === "0" ? "#9ca3af" : !vacia ? scoreColor(Number(v), COURSE.pars[h]) : "#d1d5db",
                       outline: activo ? "3px solid #1a472a" : "none", outlineOffset: -3,
-                      backgroundColor: activo ? "#dcfce7" : undefined, borderLeft: "1px solid #f3f4f6" }}>
+                      backgroundColor: activo ? "#e3efe6" : undefined, borderLeft: "1px solid #f3f4f6" }}>
                     {v === 0 || v === "0" ? "–" : vacia ? "·" : v}
                   </td>
                 );
@@ -2974,7 +3166,7 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
         </div>
         <div style={{ display: "flex", gap: 4 }}>
           {[["jugador", "Por jugador"], ["hoyo", "Por hoyo"]].map(([k, l]) => (
-            <button key={k} onClick={() => setOrden(k)} style={{ ...S.chip, padding: "4px 9px", fontSize: 11, ...(orden === k ? { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" } : {}) }}>{l}</button>
+            <button key={k} onClick={() => setOrden(k)} style={{ ...S.chip, padding: "4px 12px", minHeight: 40, fontSize: 14, ...(orden === k ? { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" } : {}) }}>{l}</button>
           ))}
         </div>
       </div>
@@ -2986,7 +3178,7 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
           {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} onClick={() => tecla(k)}>{k}</button>)}
           <button style={kb} onClick={() => tecla(11)}>11</button>
           <button style={kb} onClick={() => tecla(12)}>12</button>
-          <button style={{ ...kb, fontSize: 12, color: "#6b7280" }} onClick={() => tecla(0)}>Levantó</button>
+          <button style={{ ...kb, fontSize: 13.5, color: "#374151" }} onClick={() => tecla(0)}>Levantó</button>
           <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla("<")}>◀</button>
           <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla(">")}>▶</button>
         </div>
@@ -3013,7 +3205,7 @@ function ResumenTarjeta({ sel, grid, nameOf, hcpDe }) {
         return (
           <div key={pid} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12, padding: "4px 8px", borderRadius: 6, backgroundColor: "#fff", border: "1px solid #eef1ec" }}>
             <span><b>{i + 1}. {nameOf(pid)}</b>{hcp != null ? ` · HCP ${hcp}` : ""}</span>
-            <span style={{ whiteSpace: "nowrap" }}>{r.ida}/{r.vuelta} = <b>{r.strokes}</b>{hcp != null ? <> · <b style={{ color: "#1a472a" }}>{r.net} pts</b></> : ` · ${r.gross} pts gross`}{r.vacios ? <span style={{ color: "#6b7280" }}> · faltan {r.vacios}</span> : " ✓"}</span>
+            <span style={{ whiteSpace: "nowrap" }}>{r.ida}/{r.vuelta} = <b>{r.strokes}</b>{hcp != null ? <> · <b style={{ color: "#1a472a" }}>{r.net} pts</b></> : ` · ${r.gross} pts gross`}{r.vacios ? <span style={{ color: "#4b5563" }}> · faltan {r.vacios}</span> : " ✓"}</span>
           </div>
         );
       })}
@@ -3071,7 +3263,7 @@ function chipRonda(rn) {
   const adic = /^adicional/i.test(rn);
   const corto = adic ? rn.replace(/adicional/i, "Adic.") : rn.split(" - ")[0];
   return <span style={{ display: "inline-block", fontSize: 9, fontWeight: 700, borderRadius: 4, padding: "1px 5px", marginTop: 2,
-    backgroundColor: adic ? "#fef3c7" : "#e8efe6", color: adic ? "#92400e" : "#1a472a" }}>{corto}</span>;
+    backgroundColor: adic ? "#f6ecd2" : "#e8efe6", color: adic ? "#92400e" : "#1a472a" }}>{corto}</span>;
 }
 
 // ======== CARGAR RONDA ========
@@ -3118,26 +3310,23 @@ function TarjetaAdjunta({ src, onZoom }) {
 
 function Stepper({ labels, current, onGoTo }) {
   return (
-    <div style={{display:"flex",gap:6,marginBottom:16,flexWrap:"wrap"}}>
-      {labels.map((l, i) => {
-        const n = i + 1, hecho = n < current, activo = n === current;
-        const clickable = hecho && !!onGoTo;
-        return (
-          <div key={l} onClick={clickable ? () => onGoTo(n) : undefined}
-            style={{
-              flex:"1 1 130px", minWidth:112, padding:"7px 10px", borderRadius:8,
-              cursor: clickable ? "pointer" : "default",
-              backgroundColor: activo ? "#1a472a" : hecho ? "#f0f7f0" : "#f9fafb",
-              border: activo ? "2px solid #1a472a" : hecho ? "1px solid #86efac" : "1px solid #e5e7eb",
-              color: activo ? "#fff" : hecho ? "#1a472a" : "#4b5563",
-            }}>
-            <div style={{fontSize:10,fontWeight:700,letterSpacing:"0.04em",opacity:0.85}}>
-              {hecho ? "✓" : n} · PASO {n}
-            </div>
-            <div style={{fontSize:12,fontWeight: activo ? 700 : 500,lineHeight:1.25}}>{l}</div>
-          </div>
-        );
-      })}
+    <div style={{marginBottom:16}}>
+      <div style={{fontSize:17,color:"#1f2937",marginBottom:4}}>
+        <b>Paso {current} de {labels.length}</b> · {labels[current - 1]}
+      </div>
+      <div style={{display:"flex",gap:6}}>
+        {labels.map((l, i) => {
+          const n = i + 1, hecho = n < current, activo = n === current;
+          const clickable = hecho && !!onGoTo;
+          return (
+            <button key={l} type="button" disabled={!clickable} onClick={clickable ? () => onGoTo(n) : undefined}
+              aria-label={`Paso ${n}: ${l}${hecho ? " (listo, toca para volver)" : activo ? " (actual)" : ""}`}
+              style={{flex:1,padding:"8px 0",border:"none",background:"none",cursor:clickable?"pointer":"default"}}>
+              <span style={{display:"block",height:8,borderRadius:4,backgroundColor:activo?"#1a472a":hecho?"#7da58a":"#d1d5db"}} />
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -3146,17 +3335,17 @@ function StepNav({ onBack, onNext, nextLabel = "Siguiente →", nextDisabled, av
   return (
     <>
       {aviso && (
-        <div style={{backgroundColor:"#fef2f2",border:"1px solid #fca5a5",borderRadius:10,padding:"11px 16px",
+        <div style={{backgroundColor:"#fef2f2",border:"1px solid #e0b4ae",borderRadius:10,padding:"11px 16px",
           marginBottom:10,textAlign:"center",fontSize:13,color:"#991b1b",fontWeight:600}}>
           {aviso}
         </div>
       )}
       <div style={{display:"flex",gap:10,marginTop:4}}>
         {onBack && (
-          <button style={{...S.btn,...S.btnS,padding:"14px 20px",fontSize:14}} onClick={onBack}>← Atrás</button>
+          <button style={{...S.btn,...S.btnS,padding:"14px 20px",fontSize:17}} onClick={onBack}>← Atrás</button>
         )}
         {onNext && (
-          <button style={{...S.btn,...S.btnP,flex:1,padding:"14px 20px",fontSize:15,opacity: nextDisabled ? 0.4 : 1}}
+          <button style={{...S.btn,...S.btnP,flex:1,padding:"14px 20px",fontSize:17,opacity: nextDisabled ? 0.45 : 1}}
             onClick={onNext} disabled={nextDisabled}>
             {nextLabel}
           </button>
@@ -3172,7 +3361,7 @@ function StepCantidad({ date, setDate, count, setCount }) {
     <div style={S.card}>
       <h2 style={S.cardTitle}>¿Cuántos jugadores compitieron en Grosspi?</h2>
 
-      <div style={{padding:"12px 14px",backgroundColor:"#fffbeb",border:"1px solid #fde68a",
+      <div style={{padding:"12px 14px",backgroundColor:"#fffbeb",border:"1px solid #ead9a8",
         borderRadius:8,marginBottom:18,fontSize:13,color:"#92400e",lineHeight:1.5}}>
         <b>⚠️ Ojo:</b> cuenta solo a los que van por su <b>ronda del campeonato</b>, no a todos los que
         aparecen en la tarjeta. Si jugaron 4 pero solo 2 corren por Grosspi, marca <b>2</b>.
@@ -3207,7 +3396,7 @@ function StepJugadores({ players, count, selected, onToggle, yaCargadosEn, ronda
   return (
     <div style={S.card}>
       <h2 style={S.cardTitle}>
-        ¿Quiénes jugaron? <span style={{color: selected.length===count ? "#4a6741" : "#6b7280",fontWeight:600,fontSize:13}}>
+        ¿Quiénes jugaron? <span style={{color: selected.length===count ? "#4a6741" : "#4b5563",fontWeight:600,fontSize:13}}>
           · {selected.length} de {count}
         </span>
       </h2>
@@ -3228,7 +3417,7 @@ function StepJugadores({ players, count, selected, onToggle, yaCargadosEn, ronda
                 cursor: bloqueado ? "not-allowed" : "pointer",
                 opacity: bloqueado ? 0.35 : 1,
                 fontWeight: isSel ? 700 : 500,
-                border: isSel ? "2px solid #1a472a" : already ? "1px solid #fbbf24" : "1px solid #d1d5db",
+                border: isSel ? "2px solid #1a472a" : already ? "1px solid #d9bf77" : "1px solid #d1d5db",
                 backgroundColor: isSel ? "#1a472a" : already ? "#fffbeb" : "#fff",
                 color: isSel ? "#fff" : already ? "#92400e" : "#374151",
               }}>
@@ -3278,7 +3467,7 @@ function StepRondas({
               return (
                 <div key={pid} style={{
                   padding:"10px 12px",borderRadius:8,
-                  border: dup ? "2px solid #dc2626" : exc ? "1px solid #f59e0b" : "1px solid #e5e7eb",
+                  border: dup ? "2px solid #9b2c2c" : exc ? "1px solid #b7791f" : "1px solid #e5e7eb",
                   backgroundColor: dup ? "#fef2f2" : exc ? "#fffbeb" : "#fff",
                 }}>
                   <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
@@ -3292,7 +3481,7 @@ function StepRondas({
                         return {...pr, [pid]: e.target.value};
                       })}
                       style={{...S.input,width:"auto",minWidth:150,padding:"7px 8px",fontSize:12,
-                        border: dup ? "1px solid #dc2626" : exc ? "1px solid #f59e0b" : "1px solid #d1d5db",
+                        border: dup ? "1px solid #9b2c2c" : exc ? "1px solid #b7791f" : "1px solid #d1d5db",
                         color: dup ? "#991b1b" : exc ? "#92400e" : "#374151",
                         fontWeight: (dup||exc) ? 700 : 500}}>
                       {nombres.map(x => <option key={x} value={x}>{x}</option>)}
@@ -3300,7 +3489,7 @@ function StepRondas({
                   </div>
 
                   {dup && (
-                    <div style={{marginTop:8,paddingTop:8,borderTop:"1px solid #fecaca"}}>
+                    <div style={{marginTop:8,paddingTop:8,borderTop:"1px solid #ecd0cc"}}>
                       <div style={{fontSize:12,color:"#991b1b",fontWeight:600,marginBottom:6}}>
                         Ya tiene una tarjeta cargada en {rn}.
                       </div>
@@ -3556,21 +3745,21 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
       </div>
 
       {saved && (
-        <div style={{backgroundColor:"#f0fdf4",border:"1px solid #86efac",borderRadius:10,padding:"12px 16px",marginBottom:16,textAlign:"center"}}>
+        <div style={{backgroundColor:"#f1f7f2",border:"1px solid #a9cdb5",borderRadius:10,padding:"12px 16px",marginBottom:16,textAlign:"center"}}>
           <span style={{color:"#065f46",fontWeight:600}}>✅ {saved}</span>
         </div>
       )}
 
       {/* Solicitudes pendientes — solo al inicio */}
       {step === 1 && pending.length > 0 && (
-        <div style={{...S.card,borderLeft:"4px solid #ef4444",marginBottom:20}}>
+        <div style={{...S.card,borderLeft:"4px solid #a8322d",marginBottom:20}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,flexWrap:"wrap",gap:8}}>
-            <h2 style={{...S.cardTitle,margin:0,color:"#dc2626"}}>📬 Solicitudes Pendientes ({pending.length})</h2>
-            <span style={{fontSize:11,color:"#6b7280"}}>Toca una para ver la foto</span>
+            <h2 style={{...S.cardTitle,margin:0,color:"#9b2c2c"}}>Solicitudes Pendientes ({pending.length})</h2>
+            <span style={{fontSize:11,color:"#4b5563"}}>Toca una para ver la foto</span>
           </div>
           <div style={{display:"flex",flexDirection:"column",gap:8}}>
             {pending.map(req => (
-              <div key={req.id} style={{padding:"12px 14px",borderRadius:8,border:"1px solid #fca5a5",
+              <div key={req.id} style={{padding:"12px 14px",borderRadius:8,border:"1px solid #e0b4ae",
                 backgroundColor: previewReq?.id===req.id ? "#fef2f2" : "#fff", cursor:"pointer"}}
                 onClick={()=>setPreviewReq(previewReq?.id===req.id?null:req)}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
@@ -3578,9 +3767,9 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
                     <span style={{fontWeight:700,color:"#1a472a",fontSize:14}}>
                       {(req.playerIds && req.playerIds.length > 1) ? "👥 " : ""}{req.playerNames || req.playerName}
                     </span>
-                    <span style={{color:"#6b7280",fontSize:12,marginLeft:8}}>{req.roundName}</span>
-                    {req.scores && Object.keys(req.scores).length > 0 && <span style={{marginLeft:8,fontSize:10,fontWeight:700,color:"#166534",backgroundColor:"#dcfce7",borderRadius:4,padding:"1px 6px"}}>✍️ CON SCORES</span>}
-                    <span style={{color:"#6b7280",fontSize:11,marginLeft:8}}>
+                    <span style={{color:"#4b5563",fontSize:12,marginLeft:8}}>{req.roundName}</span>
+                    {req.scores && Object.keys(req.scores).length > 0 && <span style={{marginLeft:8,fontSize:10,fontWeight:700,color:"#166534",backgroundColor:"#e3efe6",borderRadius:4,padding:"1px 6px"}}>✍️ CON SCORES</span>}
+                    <span style={{color:"#4b5563",fontSize:11,marginLeft:8}}>
                       {req.date ? new Date(req.date+"T12:00:00").toLocaleDateString("es-CL",{day:"numeric",month:"short"}) : ""}
                     </span>
                   </div>
@@ -3588,7 +3777,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
                     <button onClick={e=>{e.stopPropagation();approveRequest(req);}}
                       style={{padding:"5px 12px",borderRadius:6,border:"none",backgroundColor:"#1a472a",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>✓ Cargar</button>
                     <button onClick={e=>{e.stopPropagation();rejectRequest(req);}}
-                      style={{padding:"5px 10px",borderRadius:6,border:"1px solid #fca5a5",backgroundColor:"#fef2f2",color:"#dc2626",fontSize:12,cursor:"pointer"}}>✕</button>
+                      style={{padding:"5px 10px",borderRadius:6,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#9b2c2c",fontSize:12,cursor:"pointer"}}>✕</button>
                   </div>
                 </div>
                 {previewReq?.id===req.id && req.photo && (
@@ -3606,7 +3795,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
       <Stepper labels={PASOS} current={step} onGoTo={setStep} />
 
       {activeReqId && (
-        <div style={{padding:"9px 14px",backgroundColor:"#f0f7f0",border:"1px solid #86efac",borderRadius:8,marginBottom:14,fontSize:12,color:"#1a472a"}}>
+        <div style={{padding:"9px 14px",backgroundColor:"#f0f7f0",border:"1px solid #a9cdb5",borderRadius:8,marginBottom:14,fontSize:12,color:"#1a472a"}}>
           ✏️ Cargando desde una solicitud de jugador · la foto ya viene adjunta
         </div>
       )}
@@ -3643,7 +3832,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
           />
           <StepNav onBack={()=>setStep(2)} onNext={()=>setStep(4)}
             nextDisabled={!baseRound || blockingDupes.length > 0}
-            nextLabel="Ingresar scores →"
+            nextLabel="Ingresar golpes →"
             aviso={blockingDupes.length > 0
               ? `🔒 Resuelve el duplicado de ${blockingDupes.map(nameOf).join(", ")} — muévelo a un Adicional o marca sobrescribir`
               : null} />
@@ -3664,18 +3853,18 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
           </div>
 
           <div style={S.card} id="guardar-tarjeta">
-            <h2 style={S.cardTitle}>📷 Foto de Respaldo (opcional)</h2>
-            {selected.length > 1 && <p style={{fontSize:12,color:"#6b7280",marginTop:0}}>Una sola foto queda asociada a los {selected.length} jugadores.</p>}
+            <h2 style={S.cardTitle}>Foto de Respaldo (opcional)</h2>
+            {selected.length > 1 && <p style={{fontSize:12,color:"#4b5563",marginTop:0}}>Una sola foto queda asociada a los {selected.length} jugadores.</p>}
             {photo ? (
               // Ya se muestra arriba pegada al scroll: acá solo el estado y quitarla
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",
-                padding:"10px 14px",backgroundColor:"#f0fdf4",border:"1px solid #86efac",borderRadius:8}}>
+                padding:"10px 14px",backgroundColor:"#f1f7f2",border:"1px solid #a9cdb5",borderRadius:8}}>
                 <span style={{fontSize:13,fontWeight:600,color:"#065f46"}}>✅ Foto adjunta — se ve arriba mientras cargas</span>
                 <button style={{...S.btn,...S.btnS,fontSize:12,padding:"7px 14px"}} onClick={()=>setPhoto(null)}>✕ Quitar foto</button>
               </div>
             ) : (
               <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
-                <label style={{flex:1,minWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"18px 12px",borderRadius:10,border:"2px dashed #86efac",backgroundColor:"#f0fdf4",cursor:"pointer"}}>
+                <label style={{flex:1,minWidth:130,display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"18px 12px",borderRadius:10,border:"2px dashed #a9cdb5",backgroundColor:"#f1f7f2",cursor:"pointer"}}>
                   <span style={{fontSize:28}}>📷</span><span style={{fontSize:12,fontWeight:600,color:"#1a472a"}}>Sacar foto</span>
                   <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e=>handlePhoto(e.target.files[0])} />
                 </label>
@@ -3707,7 +3896,7 @@ function HcpChart({ history, inicial }) {
   const allVals = [inicial, ...vals];
   const min = Math.max(0, Math.min(...allVals) - 2);
   const max = Math.max(...allVals) + 2;
-  const W = 520, H = 90, PAD = 14, RIGHT = 30;
+  const W = 360, H = 180, PAD = 24, RIGHT = 28;
   const n = vals.length;
   const xStep = (W - PAD - RIGHT) / Math.max(n - 1, 1);
   const yScale = v => PAD + ((max - v) / Math.max(max - min, 1)) * (H - PAD * 2);
@@ -3720,10 +3909,10 @@ function HcpChart({ history, inicial }) {
 
   // Color per dot: 2025 = green, 2026 = blue
   const dotColor = (yr, isLast) => {
-    if (isLast) return "#b8860b";
-    return yr === 2025 ? "#1a472a" : "#2563eb";
+    if (isLast) return "#8a6508";
+    return yr === 2025 ? "#1a472a" : "#2f5f9e";
   };
-  const lineColor = (yr) => yr === 2025 ? "#1a472a" : "#2563eb";
+  const lineColor = (yr) => yr === 2025 ? "#1a472a" : "#2f5f9e";
 
   // Build segments per year (separate polylines)
   const segments = [];
@@ -3741,11 +3930,11 @@ function HcpChart({ history, inicial }) {
 
   return (
     <div style={{overflowX:"auto"}}>
-      <svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",minWidth:300,height:H}} xmlns="http://www.w3.org/2000/svg">
+      <svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",maxWidth:640,height:"auto",display:"block"}} xmlns="http://www.w3.org/2000/svg">
         {/* Reference line: inicial */}
         <line x1={PAD} y1={yScale(inicial)} x2={W-RIGHT} y2={yScale(inicial)}
           stroke="#e5e7eb" strokeWidth="1" strokeDasharray="4,3" />
-        <text x={W-RIGHT+2} y={yScale(inicial)+4} fontSize="10" fill="#4b5563">{inicial}</text>
+        <text x={W-RIGHT+2} y={yScale(inicial)+4} fontSize="13" fill="#4b5563">{inicial}</text>
 
         {/* Year separator lines */}
         {yearChanges.map(i => {
@@ -3754,7 +3943,7 @@ function HcpChart({ history, inicial }) {
             <g key={i}>
               <line x1={x} y1={PAD-4} x2={x} y2={H-PAD+4}
                 stroke="#d1d5db" strokeWidth="1.5" strokeDasharray="3,2" />
-              <text x={x+3} y={PAD+2} fontSize="8" fill="#6b7280" fontWeight="600">
+              <text x={x+3} y={PAD-8} fontSize="13" fill="#4b5563" fontWeight="600">
                 {years[i]}
               </text>
             </g>
@@ -3763,13 +3952,13 @@ function HcpChart({ history, inicial }) {
 
         {/* Year label at start */}
         {n > 0 && (
-          <text x={PAD} y={H-2} fontSize="9" fill="#4b5563">{years[0]}</text>
+          <text x={PAD} y={H-2} fontSize="13" fill="#4b5563">{years[0]}</text>
         )}
 
         {/* Polyline segments per year */}
         {segments.map((seg, si) => (
           <polyline key={si} points={seg.pts} fill="none"
-            stroke={lineColor(seg.yr)} strokeWidth="2" strokeLinejoin="round" />
+            stroke={lineColor(seg.yr)} strokeWidth="2.5" strokeLinejoin="round" />
         ))}
 
         {/* Dots */}
@@ -3787,22 +3976,22 @@ function HcpChart({ history, inicial }) {
                 // Open diamond for inicial points
                 <polygon
                   points={`${cx},${cy-6} ${cx+6},${cy} ${cx},${cy+6} ${cx-6},${cy}`}
-                  fill="#fff" stroke={yr===2025?"#1a472a":"#2563eb"} strokeWidth="2"
+                  fill="#fff" stroke={yr===2025?"#1a472a":"#2f5f9e"} strokeWidth="2"
                 />
               ) : (
-                <circle cx={cx} cy={cy} r={isLast ? 5 : 3}
+                <circle cx={cx} cy={cy} r={isLast ? 6 : 4}
                   fill={dotColor(yr, isLast)} stroke="#fff" strokeWidth="1.5" />
               )}
               {showLabel && (
-                <text x={cx} y={cy - (isInicial ? 9 : 7)} textAnchor="middle"
-                  fontSize="9" fontWeight={isLast || isInicial ? "bold" : "normal"}
-                  fill={isLast ? "#92400e" : isInicial ? (yr===2025?"#1a472a":"#1d4ed8") : yr === 2025 ? "#374151" : "#1d4ed8"}>
+                <text x={isLast && !isInicial ? cx - 8 : cx} y={cy - (isInicial ? 11 : 9)} textAnchor={isLast && !isInicial ? "end" : "middle"}
+                  fontSize="13" fontWeight={isLast || isInicial ? "bold" : "normal"}
+                  fill={isLast ? "#92400e" : isInicial ? (yr===2025?"#1a472a":"#2f5f9e") : yr === 2025 ? "#374151" : "#2f5f9e"}>
                   {v}
                 </text>
               )}
               {isInicial && (
-                <text x={cx} y={cy + 16} textAnchor="middle" fontSize="8"
-                  fill={yr===2025?"#1a472a":"#2563eb"} fontWeight="600">
+                <text x={cx} y={cy + 20} textAnchor="middle" fontSize="13"
+                  fill={yr===2025?"#1a472a":"#2f5f9e"} fontWeight="600">
                   {iniLabel}
                 </text>
               )}
@@ -4013,9 +4202,9 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
   const holeColor = (avg, par) => {
     if (!avg) return "#e5e7eb";
     const d = avg - par;
-    if (d <= 1) return "#22c55e";       // par o mejor / bogey → verde
-    if (d <= 2) return "#3b82f6";       // doble bogey → azul
-    return "#ef4444";                   // más que doble bogey → rojo
+    if (d <= 1) return "#3f6d4e";       // par o mejor / bogey → verde
+    if (d <= 2) return "#4a6a94";       // doble bogey → azul
+    return "#a8322d";                   // más que doble bogey → rojo
   };
 
   const holeLabel = (avg, par) => {
@@ -4029,7 +4218,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
 
   const tabs = [
     { id:"hcp", label:"HCP Medio" },
-    { id:"perf", label:"Performance" },
+    { id:"perf", label:"Rendimiento" },
     { id:"ranking", label:"Ranking" },
   ];
 
@@ -4043,20 +4232,21 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
       {/* Tab switcher */}
       <div style={{display:"flex",gap:6,marginBottom:12,flexWrap:"wrap"}}>
         {tabs.map(t => (
-          <button key={t.id} style={{...S.chip,...(tab===t.id?{backgroundColor:"#374151",color:"#fff",borderColor:"#374151"}:{})}}
+          <button key={t.id} style={{...S.chip,...(tab===t.id?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}}
             onClick={()=>setTab(t.id)}>{t.label}</button>
         ))}
       </div>
 
       {/* Year selector — all tabs */}
+      <div style={{fontSize:13,fontWeight:700,color:"#374151",textTransform:"uppercase",letterSpacing:"0.03em",marginBottom:6}}>Temporada</div>
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:16}}>
         <button
-          style={{...S.chip,fontSize:12,...(statsYear==="all"?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}}
+          style={{...S.chip,...(statsYear==="all"?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}}
           onClick={()=>setStatsYear("all")}
         >Todas</button>
         {availableYears.map(y => (
           <button key={y}
-            style={{...S.chip,fontSize:12,...(statsYear===String(y)?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}}
+            style={{...S.chip,...(statsYear===String(y)?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}}
             onClick={()=>setStatsYear(String(y))}
           >{y}</button>
         ))}
@@ -4067,8 +4257,8 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
         <div style={S.card}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,flexWrap:"wrap",gap:8}}>
             <div>
-              <h2 style={{...S.cardTitle,margin:0}}>📉 Evolución del Handicap</h2>
-              <div style={{fontSize:10,color:"#6b7280",marginTop:2}}>HCP mostrado = resultado <b>después</b> de cada ronda jugada · primer punto = HCP Inicial</div>
+              <h2 style={{...S.cardTitle,margin:0}}>Evolución del Handicap</h2>
+              <div style={{fontSize:10,color:"#4b5563",marginTop:2}}>HCP mostrado = resultado <b>después</b> de cada ronda jugada · primer punto = HCP Inicial</div>
             </div>
             <select style={{...S.input,width:"auto",minWidth:160}}
               value={selPlayer} onChange={e=>setSelPlayer(e.target.value)}>
@@ -4079,7 +4269,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
             </select>
           </div>
           {selectedPlayerData.length === 0 ? (
-            <div style={{textAlign:"center",color:"#6b7280",padding:24}}>Sin datos de rondas para este año</div>
+            <div style={{textAlign:"center",color:"#4b5563",padding:24}}>Sin datos de rondas para este año</div>
           ) : (
             <>
               <HcpChart history={selectedPlayerData} inicial={selectedPlayerInicial} />
@@ -4100,19 +4290,19 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
                           {isNewYear && (
                             <div style={{display:"flex",alignItems:"center",gap:3}}>
                               <div style={{width:1,height:36,backgroundColor:"#d1d5db"}}/>
-                              <span style={{fontSize:9,color:"#6b7280",fontWeight:700}}>{h.year}</span>
+                              <span style={{fontSize:9,color:"#4b5563",fontWeight:700}}>{h.year}</span>
                             </div>
                           )}
                           <div style={{textAlign:"center",padding:"5px 8px",borderRadius:8,minWidth:50,
-                            backgroundColor: isLast?(is25?"#1a472a":"#1d4ed8"):isInicial?"#dbeafe":"#f9fafb",
-                            border: isLast?"none":isInicial?"2px dashed #2563eb":`1px solid ${is25?"#e5e7eb":"#dbeafe"}`}}>
+                            backgroundColor: isLast?(is25?"#1a472a":"#2f5f9e"):isInicial?"#dde5ef":"#f9fafb",
+                            border: isLast?"none":isInicial?"2px dashed #2f5f9e":`1px solid ${is25?"#e5e7eb":"#dde5ef"}`}}>
                             <div style={{fontSize:9,marginBottom:1,
-                              color:isLast?"rgba(255,255,255,0.7)":isInicial?"#1d4ed8":(is25?"#374151":"#1d4ed8"),
+                              color:isLast?"rgba(255,255,255,0.7)":isInicial?"#2f5f9e":(is25?"#374151":"#2f5f9e"),
                               whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:58}}>
                               {rondaCorta(h.roundName)}
                             </div>
                             <div style={{fontSize:15,fontWeight:800,
-                              color:isLast?"#fff":isInicial?"#1d4ed8":(is25?"#1a472a":"#1d4ed8")}}>
+                              color:isLast?"#fff":isInicial?"#2f5f9e":(is25?"#1a472a":"#2f5f9e")}}>
                               {h.hcp}
                             </div>
                           </div>
@@ -4123,7 +4313,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
                 );
               })()}
               {selPlayer==="all" && (
-                <p style={{fontSize:11,color:"#6b7280",marginTop:8}}>Promedio del HCP de todos los jugadores que participaron en cada ronda</p>
+                <p style={{fontSize:11,color:"#4b5563",marginTop:8}}>Promedio del HCP de todos los jugadores que participaron en cada ronda</p>
               )}
             </>
           )}
@@ -4134,7 +4324,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
       {tab==="perf" && (
         <div style={S.card}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,flexWrap:"wrap",gap:8}}>
-            <h2 style={{...S.cardTitle,margin:0}}>🏌️ Performance por Hoyo</h2>
+            <h2 style={{...S.cardTitle,margin:0}}>Rendimiento por hoyo</h2>
             <select style={{...S.input,width:"auto",minWidth:160}}
               value={perfPlayer} onChange={e=>setPerfPlayer(e.target.value)}>
               <option value="all">Todos los jugadores</option>
@@ -4143,34 +4333,41 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
               ))}
             </select>
           </div>
-          <div style={{fontSize:11,color:"#6b7280",marginBottom:12}}>
+          <div style={{fontSize:11,color:"#4b5563",marginBottom:12}}>
             {perfPlayer==="all"
               ? "Promedio de todos los jugadores en todas las rondas"
               : `Promedio de ${players.find(p=>p.id===perfPlayer)?.name} en todas sus rondas`}
           </div>
-          <div style={{display:"flex",gap:3,alignItems:"flex-end",height:160,marginBottom:16}}>
-            {holePerf.map(({hole,par,avg,count},i) => {
+          <div className="denso" style={{display:"grid",gap:16,marginBottom:16}}>
+            {[0, 9].map(desde => {
               const maxAvg = Math.max(...holePerf.map(h=>h.avg||0), 1);
               return (
-                <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",height:"100%",justifyContent:"flex-end"}}>
-                  <div style={{fontSize:9,color:"#6b7280",marginBottom:2,fontWeight:600}}>{avg?avg.toFixed(1):"-"}</div>
-                  <div style={{width:"100%",maxWidth:30,borderRadius:"3px 3px 0 0",
-                    backgroundColor:holeColor(avg,par),
-                    height:avg?`${(avg/(maxAvg+0.5))*100}%`:"2px",
-                    minHeight:4,transition:"height 0.3s",opacity:0.85}} />
-                  <div style={{fontSize:10,fontWeight:700,marginTop:4,color:"#374151"}}>{hole}</div>
-                  <div style={{fontSize:8,color:"#6b7280"}}>P{par}</div>
+                <div key={desde}>
+                  <div style={{fontSize:14,fontWeight:700,color:"#374151",marginBottom:4}}>{desde ? "Vuelta" : "Ida"}</div>
+                  <div style={{display:"flex",gap:4,alignItems:"flex-end",height:150}}>
+                    {holePerf.slice(desde, desde + 9).map(({hole,par,avg}) => (
+                      <div key={hole} style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",alignItems:"center",height:"100%",justifyContent:"flex-end"}}>
+                        <div style={{fontSize:13,color:"#1f2937",marginBottom:3,fontWeight:700}}>{avg?avg.toFixed(1):"-"}</div>
+                        <div style={{width:"100%",maxWidth:34,borderRadius:"4px 4px 0 0",
+                          backgroundColor:holeColor(avg,par),
+                          height:avg?`${(avg/(maxAvg+0.5))*100}%`:"2px",
+                          minHeight:4,transition:"height 0.3s",opacity:0.9}} />
+                        <div style={{fontSize:15,fontWeight:800,marginTop:4,color:"#1f2937"}}>{hole}</div>
+                        <div style={{fontSize:12.5,color:"#4b5563",whiteSpace:"nowrap"}}>P{par}</div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               );
             })}
           </div>
           {/* Legend */}
           <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:16}}>
-            {[{c:"#22c55e",l:"Par o Bogey"},
-              {c:"#3b82f6",l:"Doble Bogey"},
-              {c:"#ef4444",l:"Más que Doble"}
+            {[{c:"#3f6d4e",l:"Par o Bogey"},
+              {c:"#4a6a94",l:"Doble Bogey"},
+              {c:"#a8322d",l:"Más que Doble"}
             ].map(x=>(
-              <div key={x.l} style={{display:"flex",alignItems:"center",gap:5,fontSize:11,color:"#6b7280"}}>
+              <div key={x.l} style={{display:"flex",alignItems:"center",gap:5,fontSize:11,color:"#4b5563"}}>
                 <div style={{width:12,height:12,borderRadius:3,backgroundColor:x.c}}/>
                 {x.l}
               </div>
@@ -4179,24 +4376,24 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
           {/* Table */}
           <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
             <th style={S.th}>Hoyo</th><th style={S.th}>Par</th>
-            <th style={S.th}>Prom Golpes</th><th style={S.th}>vs Par</th>
-            <th style={S.th}>Categoría</th><th style={S.th}>Rondas</th>
+            <th style={S.th}>Promedio</th><th style={S.th}>vs Par</th>
+            <th style={S.th} className="col-sec">Categoría</th><th style={S.th} className="col-sec">Rondas</th>
           </tr></thead><tbody>
             {holePerf.map(({hole,par,avg,count}) => (
               <tr key={hole} style={S.tr}>
-                <td style={{...S.td,fontWeight:700}}>H{hole}</td>
+                <td style={{...S.td,fontWeight:700}}>{hole}</td>
                 <td style={S.td}>{par}</td>
                 <td style={{...S.td,fontWeight:600}}>{avg?avg.toFixed(2):"-"}</td>
-                <td style={{...S.td,fontWeight:600,color:avg&&avg-par>0?"#dc2626":"#16a34a"}}>
-                  {avg?(avg-par>0?"+":""+(avg-par).toFixed(2)):"-"}
+                <td style={{...S.td,fontWeight:600,color:avg&&avg-par>0?"#9b2c2c":"#1f6f43"}}>
+                  {avg?(avg-par>0?"+":"")+(avg-par).toFixed(2):"-"}
                 </td>
-                <td style={S.td}>
+                <td style={S.td} className="col-sec">
                   <span style={{padding:"2px 8px",borderRadius:10,backgroundColor:holeColor(avg,par),
-                    color:"#fff",fontSize:10,fontWeight:600}}>
+                    color:"#fff",fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>
                     {holeLabel(avg,par)}
                   </span>
                 </td>
-                <td style={{...S.td,color:"#6b7280"}}>{count}</td>
+                <td style={{...S.td,color:"#4b5563"}} className="col-sec">{count}</td>
               </tr>
             ))}
           </tbody></table></div>
@@ -4206,14 +4403,14 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
       {/* ── Ranking completo ── */}
       {tab==="ranking" && (
         <div style={S.card}>
-          <h2 style={S.cardTitle}>🏆 Ranking {statsYear === "all" ? "Completo" : statsYear}</h2>
-          <div style={{fontSize:11,color:"#6b7280",marginBottom:10}}>
+          <h2 style={S.cardTitle}>Ranking {statsYear === "all" ? "Completo" : statsYear}</h2>
+          <div style={{fontSize:11,color:"#4b5563",marginBottom:10}}>
             Jugadores con menos de 7 rondas: suma de todas · Con 7 o más: suma de las mejores 7
           </div>
           <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
             <th style={S.th}>#</th>
             <th style={{...S.th,textAlign:"left"}}>Jugador</th>
-            <th style={{...S.th,color:"#b8860b"}}>HCP★</th>
+            <th style={{...S.th,color:"#8a6508"}}>HCP★</th>
             <th style={S.th}>Tarj.</th>
             <th style={{...S.th,color:"#1a472a"}}>PTS</th>
             <th style={S.th}>Prom</th>
@@ -4222,16 +4419,16 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
             {effectiveRankings.filter(p=>p.tarjetas>0).map((p,i) => (
               <tr key={p.id} style={S.tr}>
                 <td style={S.td}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
-                  {i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1}
+                  {i<3 ? <Medalla i={i} /> : i+1}
                 </span></td>
                 <td style={{...S.td,textAlign:"left",fontWeight:600}}>{p.name}</td>
-                <td style={{...S.td,fontWeight:700,color:"#b8860b"}}>{p.currentHcp ?? p.handicap}</td>
+                <td style={{...S.td,fontWeight:700,color:"#8a6508"}}>{p.currentHcp ?? p.handicap}</td>
                 <td style={S.td}>{p.tarjetas}</td>
                 <td style={{...S.td,fontWeight:800,color:"#1a472a",fontSize:15}}>{p.totalNet}</td>
-                <td style={{...S.td,color:"#6b7280"}}>{p.avgNet?.toFixed(1)}</td>
+                <td style={{...S.td,color:"#4b5563"}}>{p.avgNet?.toFixed(1)}</td>
                 <td style={S.td}>
                   <span style={{fontSize:10,padding:"2px 7px",borderRadius:8,
-                    backgroundColor:p.tarjetas>=7?"#f0f7f0":"#fef3c7",
+                    backgroundColor:p.tarjetas>=7?"#f0f7f0":"#f6ecd2",
                     color:p.tarjetas>=7?"#1a472a":"#92400e",fontWeight:600}}>
                     {p.tarjetas>=7?"Mejores 7":"Suma"}
                   </span>
@@ -4401,12 +4598,12 @@ function PhotoCleanup({ rounds, photoIndex }) {
   return (
     <div style={S.card}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6,flexWrap:"wrap",gap:8}}>
-        <h2 style={{...S.cardTitle,margin:0}}>📷 Respaldo de Tarjetas</h2>
+        <h2 style={{...S.cardTitle,margin:0}}>Respaldo de Tarjetas</h2>
         <button style={{...S.btn,...S.btnS,fontSize:11,padding:"4px 10px"}} onClick={rebuild} disabled={busy}>
           🔄 Reconstruir índice
         </button>
       </div>
-      <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>
+      <p style={{fontSize:12,color:"#4b5563",marginBottom:12}}>
         Las fotos son lo que más pesa en la base de datos. <b>Comprimir</b> deja cada tarjeta en una versión liviana
         (entre la mitad y un tercio del peso) que se sigue leyendo bien; <b>Borrar</b> las elimina. Ninguna de las dos afecta los scores ni el ranking.
         {totalBytes > 0 && <> Total actual: <b>≈{mb(totalBytes)} MB</b>.</>}
@@ -4414,12 +4611,12 @@ function PhotoCleanup({ rounds, photoIndex }) {
 
       {msg && (
         <div style={{padding:"10px 14px",borderRadius:8,marginBottom:12,fontSize:13,fontWeight:600,
-          backgroundColor: msg.startsWith("✅") ? "#f0fdf4" : "#fef2f2",
+          backgroundColor: msg.startsWith("✅") ? "#f1f7f2" : "#fef2f2",
           color: msg.startsWith("✅") ? "#065f46" : "#991b1b"}}>{msg}</div>
       )}
 
       {byYear.length === 0 ? (
-        <div style={{fontSize:13,color:"#6b7280",padding:"12px 0"}}>
+        <div style={{fontSize:13,color:"#4b5563",padding:"12px 0"}}>
           No hay fotos indexadas. Si sabes que existen fotos cargadas antes de esta versión, usa "Reconstruir índice".
         </div>
       ) : (
@@ -4437,22 +4634,22 @@ function PhotoCleanup({ rounds, photoIndex }) {
                 <td style={{...S.td,textAlign:"left",fontWeight:700,fontSize:13}}>
                   {g.year}{isCurrent && <span style={{fontSize:10,color:"#4a6741",fontWeight:600,marginLeft:6}}>en curso</span>}
                 </td>
-                <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{g.roundIds.length}</td>
-                <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{g.photos}</td>
+                <td style={{...S.td,fontSize:12,color:"#4b5563"}}>{g.roundIds.length}</td>
+                <td style={{...S.td,fontSize:12,color:"#4b5563"}}>{g.photos}</td>
                 <td style={{...S.td,fontSize:12,fontWeight:600,color:"#374151"}}>≈{mb(g.bytes)} MB</td>
                 <td style={{...S.td,display:"flex",gap:6,justifyContent:"flex-end"}}>
                   <button onClick={() => analizar(g)} disabled={busy}
                     style={{padding:"6px 12px",borderRadius:6,fontSize:12,fontWeight:600,cursor: busy ? "wait" : "pointer",
-                      border:"1px solid #86efac",backgroundColor:"#f0fdf4",color:"#166534"}}>
+                      border:"1px solid #a9cdb5",backgroundColor:"#f1f7f2",color:"#166534"}}>
                     🗜️ Comprimir
                   </button>
                   <button
                     onClick={() => purgeYear(g)}
                     disabled={busy}
                     style={{padding:"6px 12px",borderRadius:6,fontSize:12,fontWeight:600,cursor: busy ? "wait" : "pointer",
-                      border: isCurrent ? "1px solid #d1d5db" : "1px solid #fca5a5",
+                      border: isCurrent ? "1px solid #d1d5db" : "1px solid #e0b4ae",
                       backgroundColor: isCurrent ? "#f9fafb" : "#fef2f2",
-                      color: isCurrent ? "#6b7280" : "#991b1b"}}>
+                      color: isCurrent ? "#4b5563" : "#991b1b"}}>
                     🗑️ Borrar
                   </button>
                 </td>
@@ -4463,10 +4660,10 @@ function PhotoCleanup({ rounds, photoIndex }) {
       )}
 
       {comp && (
-        <div style={{marginTop:14,padding:14,borderRadius:10,border:"1px solid #86efac",backgroundColor:"#f7fdf9"}}>
+        <div style={{marginTop:14,padding:14,borderRadius:10,border:"1px solid #a9cdb5",backgroundColor:"#f7fdf9"}}>
           <div style={{fontWeight:700,fontSize:13,marginBottom:6}}>
             🗜️ Comprimir fotos {comp.year}{" "}
-            <span style={{fontWeight:500,color:"#6b7280"}}>
+            <span style={{fontWeight:500,color:"#4b5563"}}>
               {comp.fase === "analizando" ? `· analizando ronda ${comp.prog} de ${comp.total}…`
                 : comp.fase === "aplicando" ? `· guardando ronda ${comp.prog + 1} de ${comp.total}…` : ""}
             </span>
@@ -4474,11 +4671,11 @@ function PhotoCleanup({ rounds, photoIndex }) {
           <div style={{fontSize:13,color:"#374151",marginBottom:10}}>
             {comp.fotos} fotos · ≈{mb(comp.antes)} MB → <b>≈{mb(comp.despues)} MB</b>
             {comp.antes > 0 && <> (−{Math.round((1 - comp.despues / comp.antes) * 100)}%)</>}
-            {comp.fase !== "analizando" && comp.fotos - comp.cambiadas > 0 && <span style={{color:"#6b7280"}}> · {comp.fotos - comp.cambiadas} ya estaban livianas</span>}
+            {comp.fase !== "analizando" && comp.fotos - comp.cambiadas > 0 && <span style={{color:"#4b5563"}}> · {comp.fotos - comp.cambiadas} ya estaban livianas</span>}
           </div>
           {comp.muestra && (
             <>
-              <div style={{fontSize:12,color:"#6b7280",marginBottom:6}}>Revisa que la versión liviana se lea bien antes de aplicar:</div>
+              <div style={{fontSize:12,color:"#4b5563",marginBottom:6}}>Revisa que la versión liviana se lea bien antes de aplicar:</div>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:12}}>
                 {[["Original", comp.muestra.antes, comp.muestra.b0], ["Liviana", comp.muestra.despues, comp.muestra.b1]].map(([l, src, b]) => (
                   <a key={l} href={src} target="_blank" rel="noreferrer" style={{textDecoration:"none",color:"#374151"}}>
@@ -4493,7 +4690,7 @@ function PhotoCleanup({ rounds, photoIndex }) {
             <button style={{...S.btn,...S.btnS}} disabled={comp.fase === "aplicando"} onClick={() => setComp(null)}>Cancelar</button>
             {comp.fase === "listo" && (comp.cambiadas > 0
               ? <button style={{...S.btn,...S.btnP,flex:1}} disabled={busy} onClick={aplicar}>Aplicar a {comp.cambiadas} fotos</button>
-              : <span style={{fontSize:12,color:"#6b7280",alignSelf:"center"}}>No hay nada que comprimir en este año.</span>)}
+              : <span style={{fontSize:12,color:"#4b5563",alignSelf:"center"}}>No hay nada que comprimir en este año.</span>)}
           </div>
         </div>
       )}
@@ -4542,10 +4739,10 @@ function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, hcpPorAni
   return (
     <div style={S.card}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
-        <h2 style={{...S.cardTitle,margin:0}}>🗓️ Temporadas</h2>
+        <h2 style={{...S.cardTitle,margin:0}}>Temporadas</h2>
         <button style={{...S.btn,...S.btnP}} onClick={() => setEditando(siguiente)}>＋ Abrir temporada {siguiente}</button>
       </div>
-      <p style={{fontSize:12,color:"#6b7280",margin:"0 0 10px"}}>
+      <p style={{fontSize:12,color:"#4b5563",margin:"0 0 10px"}}>
         Cada temporada define fechas, rondas, cuántas tarjetas cuentan, los HCP iniciales y el reglamento. 2025 y 2026 quedan como están.
       </p>
       <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
@@ -4559,13 +4756,13 @@ function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, hcpPorAni
               <td style={{...S.td,fontSize:12}}>{t.inicio ? `${fmtFecha(t.inicio)} – ${fmtFecha(t.fin)}` : "—"}</td>
               <td style={S.td}>{t.mejores || 7}</td>
               <td style={S.td}>{Object.keys(t.hcp || {}).length} jug.</td>
-              <td style={S.td}>{(t.reglamento || []).length ? `${t.reglamento.length} cap.` : <span style={{color:"#b45309"}}>pendiente</span>}</td>
+              <td style={S.td}>{(t.reglamento || []).length ? `${t.reglamento.length} cap.` : <span style={{color:"#8a5a14"}}>pendiente</span>}</td>
               <td style={S.td}><button style={{...S.btn,...S.btnS,padding:"5px 12px"}} onClick={() => setEditando(y)}>Editar</button></td>
             </tr>
           );
         })}
-        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#6b7280"}}>2026</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#6b7280",textAlign:"left"}}>Cerrada · configuración fija del reglamento 2026</td></tr>
-        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#6b7280"}}>2025</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#6b7280",textAlign:"left"}}>Cerrada · datos históricos</td></tr>
+        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#4b5563"}}>2026</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#4b5563",textAlign:"left"}}>Cerrada · configuración fija del reglamento 2026</td></tr>
+        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#4b5563"}}>2025</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#4b5563",textAlign:"left"}}>Cerrada · datos históricos</td></tr>
       </tbody></table></div>
     </div>
   );
@@ -4648,7 +4845,7 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
   return (
     <div style={S.card}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:8}}>
-        <h2 style={{...S.cardTitle,margin:0}}>🗓️ Temporada {year}{actual ? "" : " · nueva"}</h2>
+        <h2 style={{...S.cardTitle,margin:0}}>Temporada {year}{actual ? "" : " · nueva"}</h2>
         <button style={{...S.btn,...S.btnS,padding:"6px 12px"}} onClick={onClose}>← Volver</button>
       </div>
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
@@ -4671,7 +4868,7 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
           </div>
           {lbl("Rondas (una por línea, en orden)")}
           <textarea style={{...S.input,minHeight:200,fontFamily:"inherit"}} value={d.rondas} onChange={e=>set("rondas",e.target.value)} />
-          <div style={{fontSize:11,color:"#6b7280",marginTop:4}}>El nombre debe incluir el mes (p. ej. "T1 - Marzo") para que la carga sugiera la ronda según la fecha.</div>
+          <div style={{fontSize:11,color:"#4b5563",marginTop:4}}>El nombre debe incluir el mes (p. ej. "T1 - Marzo") para que la carga sugiera la ronda según la fecha.</div>
         </div>
       )}
 
@@ -4685,7 +4882,7 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
             </div>
             <div style={{width:150}}>{lbl("Nuevos: % de Federación")}<input inputMode="numeric" style={S.input} value={d.pctNuevos} onChange={e=>set("pctNuevos",e.target.value.replace(/\D/g,""))} /></div>
           </div>
-          <div style={{fontSize:12,color:"#6b7280",marginBottom:8}}>
+          <div style={{fontSize:12,color:"#4b5563",marginBottom:8}}>
             GP {prev} = último HCP Grosspi del año (se calcula solo). Ingresa la Federación; la columna Inicial se calcula con la regla y se puede corregir a mano.
           </div>
           <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
@@ -4698,18 +4895,18 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
                 <tr key={p.id} style={{...S.tr,opacity:f.incluir?1:0.45}}>
                   <td style={S.td}><input type="checkbox" checked={!!f.incluir} onChange={e=>setFila(p.id,"incluir",e.target.checked)} style={{width:18,height:18}} title="Juega esta temporada" /></td>
                   <td style={{...S.td,textAlign:"left",fontWeight:600,whiteSpace:"normal"}}>{p.name}</td>
-                  <td style={S.td}>{gpPrev[p.id] ?? <span style={{color:"#6b7280"}}>nuevo</span>}</td>
+                  <td style={S.td}>{gpPrev[p.id] ?? <span style={{color:"#4b5563"}}>nuevo</span>}</td>
                   <td style={S.td}><input inputMode="numeric" value={f.fed || ""} disabled={!f.incluir} onChange={e=>setFila(p.id,"fed",e.target.value.replace(/[^0-9]/g,""))} style={{...S.input,width:56,padding:"6px",textAlign:"center"}} /></td>
                   <td style={S.td}>
                     <input inputMode="numeric" value={f.manual !== "" ? f.manual : (ini ?? "")} disabled={!f.incluir}
                       onChange={e=>setFila(p.id,"manual",e.target.value.replace(/[^0-9]/g,""))}
-                      style={{...S.input,width:56,padding:"6px",textAlign:"center",fontWeight:700,color:"#1a472a",borderColor:f.manual!==""?"#f59e0b":"#d1d5db"}} />
+                      style={{...S.input,width:56,padding:"6px",textAlign:"center",fontWeight:700,color:"#1a472a",borderColor:f.manual!==""?"#b7791f":"#d1d5db"}} />
                   </td>
                 </tr>
               );
             })}
           </tbody></table></div>
-          <div style={{fontSize:11,color:"#6b7280",marginTop:6}}>Borde naranjo = valor corregido a mano. Desmarca a quien no juega {year}.</div>
+          <div style={{fontSize:11,color:"#4b5563",marginTop:6}}>Borde naranjo = valor corregido a mano. Desmarca a quien no juega {year}.</div>
         </>
       )}
 
@@ -4725,20 +4922,20 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
             <div key={i} style={{border:"1px solid #e5e7eb",borderRadius:8,padding:10,marginBottom:8}}>
               <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}>
                 <input style={{...S.input,fontWeight:700}} value={c.titulo} placeholder="Título del capítulo" onChange={e=>setCaps(cs=>cs.map((x,j)=>j===i?{...x,titulo:e.target.value}:x))} />
-                <button style={{...S.btn,...S.btnS,padding:"6px 10px",color:"#b91c1c"}} onClick={()=>confirm(`¿Quitar el capítulo "${c.titulo}"?`) && setCaps(cs=>cs.filter((_,j)=>j!==i))}>✕</button>
+                <button style={{...S.btn,...S.btnS,padding:"6px 10px",color:"#9b2c2c"}} onClick={()=>confirm(`¿Quitar el capítulo "${c.titulo}"?`) && setCaps(cs=>cs.filter((_,j)=>j!==i))}>✕</button>
               </div>
               <textarea style={{...S.input,minHeight:140,fontFamily:"inherit",lineHeight:1.5}} value={c.texto} onChange={e=>setCaps(cs=>cs.map((x,j)=>j===i?{...x,texto:e.target.value}:x))} />
             </div>
           ))}
           <button style={{...S.btn,...S.btnS}} onClick={()=>setCaps(cs=>[...cs,{titulo:"",texto:""}])}>＋ Capítulo</button>
-          <div style={{fontSize:11,color:"#6b7280",marginTop:8}}>Formato: línea en blanco = nuevo párrafo · "- " al inicio = viñeta · **texto** = negrita.</div>
+          <div style={{fontSize:11,color:"#4b5563",marginTop:8}}>Formato: línea en blanco = nuevo párrafo · "- " al inicio = viñeta · **texto** = negrita.</div>
         </>
       )}
 
-      {msg && <div style={{marginTop:12,padding:"10px 14px",borderRadius:8,fontSize:13,fontWeight:600,backgroundColor:msg.type==="ok"?"#f0fdf4":"#fef2f2",color:msg.type==="ok"?"#166534":"#991b1b"}}>{msg.text}</div>}
+      {msg && <div style={{marginTop:12,padding:"10px 14px",borderRadius:8,fontSize:13,fontWeight:600,backgroundColor:msg.type==="ok"?"#f1f7f2":"#fef2f2",color:msg.type==="ok"?"#166534":"#991b1b"}}>{msg.text}</div>}
       <div style={{display:"flex",gap:8,marginTop:14,alignItems:"center",flexWrap:"wrap"}}>
         <button style={{...S.btn,...S.btnP,padding:"12px 20px",opacity:saving?0.5:1}} disabled={saving} onClick={guardar}>{saving ? "Guardando…" : `💾 Guardar temporada ${year}`}</button>
-        <span style={{fontSize:12,color:"#6b7280"}}>{incluidos.length} jugadores · {sinHcp.length ? `${sinHcp.length} sin HCP inicial` : "todos con HCP inicial"}</span>
+        <span style={{fontSize:12,color:"#4b5563"}}>{incluidos.length} jugadores · {sinHcp.length ? `${sinHcp.length} sin HCP inicial` : "todos con HCP inicial"}</span>
       </div>
     </div>
   );
@@ -4748,20 +4945,20 @@ function ModoPruebaCard() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   return (
-    <div style={{...S.card,borderLeft:`4px solid ${MODO_PRUEBA ? "#7c3aed" : "#d1d5db"}`}}>
-      <h2 style={S.cardTitle}>🧪 Modo prueba</h2>
+    <div style={{...S.card,borderLeft:`4px solid ${MODO_PRUEBA ? "#334155" : "#d1d5db"}`}}>
+      <h2 style={S.cardTitle}>Modo prueba</h2>
       {MODO_PRUEBA ? (
         <>
           <p style={{fontSize:13,color:"#374151",marginTop:0}}>Este teléfono está usando una <b>copia de prueba</b>. Lo que se cargue o borre aquí no afecta la app real.</p>
           <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-            <button style={{...S.btn,...S.btnP,backgroundColor:"#7c3aed"}} onClick={salirModoPrueba}>Volver a los datos reales</button>
+            <button style={{...S.btn,...S.btnP,backgroundColor:"#334155"}} onClick={salirModoPrueba}>Volver a los datos reales</button>
             <button style={{...S.btn,...S.btnS}} disabled={busy} onClick={async()=>{ if(!confirm("¿Rehacer la copia de prueba con los datos reales de hoy? Se pierde lo cargado en prueba.")) return; setBusy(true); setErr(null); try { await activarModoPrueba(); } catch(e) { setErr(e.message); setBusy(false); } }}>{busy ? "Copiando…" : "Rehacer copia"}</button>
           </div>
         </>
       ) : (
         <>
           <p style={{fontSize:13,color:"#374151",marginTop:0}}>Copia los datos reales (sin fotos) a una zona de prueba y deja este teléfono trabajando ahí. Sirve para probar la temporada 2027 o la carga de tarjetas sin tocar la app que ven todos.</p>
-          <button style={{...S.btn,...S.btnS,borderColor:"#7c3aed",color:"#7c3aed"}} disabled={busy} onClick={async()=>{ setBusy(true); setErr(null); try { await activarModoPrueba(); } catch(e) { setErr(e.message); setBusy(false); } }}>{busy ? "Copiando…" : "Activar modo prueba en este teléfono"}</button>
+          <button style={{...S.btn,...S.btnS,borderColor:"#334155",color:"#334155",whiteSpace:"normal"}} disabled={busy} onClick={async()=>{ setBusy(true); setErr(null); try { await activarModoPrueba(); } catch(e) { setErr(e.message); setBusy(false); } }}>{busy ? "Copiando…" : "Activar modo prueba en este teléfono"}</button>
         </>
       )}
       {err && <div style={{fontSize:12,color:"#991b1b",marginTop:8}}>No se pudo: {err === "TIMEOUT" ? "sin respuesta del servidor" : err}</div>}
@@ -4899,7 +5096,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
       <ModoPruebaCard />
       <div style={S.card}>
         <h2 style={S.cardTitle}>Cancha</h2>
-        <p style={{color:"#6b7280",fontSize:13}}>Las Lomas de La Dehesa · Par {PAR_TOTAL}</p>
+        <p style={{color:"#4b5563",fontSize:13}}>Las Lomas de La Dehesa · Par {PAR_TOTAL}</p>
         <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
           <th style={S.thS}>Hoyo</th>{COURSE.pars.map((_,i)=><th key={i} style={S.thS}>{i+1}</th>)}
         </tr></thead><tbody>
@@ -4911,26 +5108,26 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
       {/* Gestión de Jugadores */}
       <div style={S.card}>
         <div style={S.cardHdr}>
-          <h2 style={{...S.cardTitle,margin:0}}>👥 Jugadores ({players.length})</h2>
+          <h2 style={{...S.cardTitle,margin:0}}>Jugadores ({players.length})</h2>
         </div>
-        <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>Agrega nuevos jugadores o edita los existentes. Los cambios se sincronizan con Firebase.</p>
+        <p style={{fontSize:12,color:"#4b5563",marginBottom:12}}>Agrega nuevos jugadores o edita los existentes. Los cambios se sincronizan con Firebase.</p>
 
         {/* Formulario para agregar */}
         <div style={{backgroundColor:"#f0f7f0",padding:12,borderRadius:8,marginBottom:14,border:"1px solid #d1e7dd"}}>
           <div style={{fontSize:12,fontWeight:600,color:"#1a472a",marginBottom:8}}>➕ Agregar jugador nuevo</div>
           <div style={{display:"grid",gridTemplateColumns:"2fr 1fr 1fr auto",gap:8,alignItems:"end"}}>
             <div>
-              <label style={{fontSize:11,color:"#6b7280"}}>Nombre completo</label>
+              <label style={{fontSize:11,color:"#4b5563"}}>Nombre completo</label>
               <input style={S.input} type="text" placeholder="Ej: Juan Pérez" value={newPlayer.name}
                 onChange={e => setNewPlayer({...newPlayer, name: e.target.value})} />
             </div>
             <div>
-              <label style={{fontSize:11,color:"#6b7280"}}>HCP Inicial</label>
+              <label style={{fontSize:11,color:"#4b5563"}}>HCP Inicial</label>
               <input style={S.input} type="number" min={0} max={54} placeholder="18" value={newPlayer.inicial}
                 onChange={e => setNewPlayer({...newPlayer, inicial: e.target.value})} />
             </div>
             <div>
-              <label style={{fontSize:11,color:"#6b7280"}}>HCP Fed (opc.)</label>
+              <label style={{fontSize:11,color:"#4b5563"}}>HCP Fed (opc.)</label>
               <input style={S.input} type="number" min={0} max={54} placeholder="Fed" value={newPlayer.fed}
                 onChange={e => setNewPlayer({...newPlayer, fed: e.target.value})} />
             </div>
@@ -4951,7 +5148,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
             const isEditing = editingId === p.id;
             return (
               <tr key={p.id} style={S.tr}>
-                <td style={{...S.td,textAlign:"left",fontSize:11,color:"#6b7280",fontFamily:"monospace"}}>{p.id}</td>
+                <td style={{...S.td,textAlign:"left",fontSize:11,color:"#4b5563",fontFamily:"monospace"}}>{p.id}</td>
                 <td style={{...S.td,textAlign:"left",fontSize:12}}>
                   {isEditing
                     ? <input style={{...S.input,padding:"4px 6px",fontSize:12}} type="text" value={editForm.name}
@@ -4968,7 +5165,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
                   {isEditing
                     ? <input style={{...S.input,width:55,textAlign:"center",padding:"4px",fontSize:12}} type="number" min={0} max={54} value={editForm.fed}
                         onChange={e => setEditForm({...editForm, fed: e.target.value})} />
-                    : <span style={{color:"#6b7280"}}>{h.fed}</span>}
+                    : <span style={{color:"#4b5563"}}>{h.fed}</span>}
                 </td>
                 <td style={S.td}>
                   <div style={{display:"flex",gap:4,justifyContent:"center"}}>
@@ -4977,7 +5174,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
                       <button style={{...S.btn,padding:"4px 8px",fontSize:11,borderRadius:5,border:"1px solid #d1d5db",backgroundColor:"#fff"}} onClick={cancelEdit}>Cancelar</button>
                     </> : <>
                       <button style={{...S.btn,padding:"4px 8px",fontSize:11,borderRadius:5,border:"1px solid #d1d5db",backgroundColor:"#fff"}} onClick={()=>startEdit(p)}>✏️ Editar</button>
-                      <button style={{...S.btn,padding:"4px 8px",fontSize:11,borderRadius:5,border:"1px solid #fca5a5",backgroundColor:"#fef2f2",color:"#991b1b"}} onClick={()=>deletePlayer(p)}>🗑️</button>
+                      <button style={{...S.btn,padding:"4px 8px",fontSize:11,borderRadius:5,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#991b1b"}} onClick={()=>deletePlayer(p)}>🗑️</button>
                     </>}
                   </div>
                 </td>
@@ -4993,7 +5190,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
           <h2 style={{...S.cardTitle,margin:0}}>HCP Inicial 2026</h2>
           <button style={{...S.btn,...S.btnS,fontSize:11,padding:"4px 10px"}} onClick={resetHcp}>🔄 Restaurar</button>
         </div>
-        <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>Art. 15: Menor entre GP 2025 y Federación. Edita si necesitas ajustar.</p>
+        <p style={{fontSize:12,color:"#4b5563",marginBottom:12}}>Art. 15: Menor entre GP 2025 y Federación. Edita si necesitas ajustar.</p>
         <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
           <th style={{...S.th,textAlign:"left"}}>Jugador</th>
           <th style={S.th}>GP 2025</th>
@@ -5005,8 +5202,8 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
             return (
               <tr key={p.id} style={S.tr}>
                 <td style={{...S.td,textAlign:"left",fontWeight:500,fontSize:12}}>{p.name}</td>
-                <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{h.gp2025}</td>
-                <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{h.fed}</td>
+                <td style={{...S.td,fontSize:12,color:"#4b5563"}}>{h.gp2025}</td>
+                <td style={{...S.td,fontSize:12,color:"#4b5563"}}>{h.fed}</td>
                 <td style={S.td}>
                   <input style={{...S.input,width:55,textAlign:"center",fontWeight:700,color:"#1a472a",padding:"4px"}} type="number" min={0} max={36}
                     value={h.inicial}
@@ -5025,26 +5222,26 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
       {/* Cambio de Contraseña Admin */}
       <div style={S.card}>
         <div style={S.cardHdr}>
-          <h2 style={{...S.cardTitle,margin:0}}>🔐 Cambiar Contraseña Admin</h2>
+          <h2 style={{...S.cardTitle,margin:0}}>Cambiar Contraseña Admin</h2>
           <button
             style={{...S.btn,...S.btnS,fontSize:11,padding:"4px 10px"}}
             onClick={()=>setShowPins(v => !v)}
           >{showPins ? "🙈 Ocultar" : "👁️ Mostrar"}</button>
         </div>
-        <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>La nueva contraseña se guardará en Firebase y aplicará a todos los dispositivos.</p>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr auto",gap:8,alignItems:"end"}}>
+        <p style={{fontSize:12,color:"#4b5563",marginBottom:12}}>La nueva contraseña se guardará en Firebase y aplicará a todos los dispositivos.</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,alignItems:"end"}}>
           <div>
-            <label style={{fontSize:11,color:"#6b7280"}}>Contraseña actual</label>
+            <label style={{fontSize:11,color:"#4b5563"}}>Contraseña actual</label>
             <input style={S.input} type={showPins ? "text" : "password"} value={pinForm.current}
               onChange={e => { setPinForm({...pinForm, current: e.target.value}); setPinMsg(null); }} />
           </div>
           <div>
-            <label style={{fontSize:11,color:"#6b7280"}}>Nueva contraseña</label>
+            <label style={{fontSize:11,color:"#4b5563"}}>Nueva contraseña</label>
             <input style={S.input} type={showPins ? "text" : "password"} value={pinForm.nuevo}
               onChange={e => { setPinForm({...pinForm, nuevo: e.target.value}); setPinMsg(null); }} />
           </div>
           <div>
-            <label style={{fontSize:11,color:"#6b7280"}}>Confirmar nueva</label>
+            <label style={{fontSize:11,color:"#4b5563"}}>Confirmar nueva</label>
             <input style={S.input} type={showPins ? "text" : "password"} value={pinForm.confirm}
               onChange={e => { setPinForm({...pinForm, confirm: e.target.value}); setPinMsg(null); }} />
           </div>
@@ -5052,9 +5249,9 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
         </div>
         {pinMsg && (
           <div style={{marginTop:10,padding:"8px 12px",borderRadius:7,fontSize:12,fontWeight:600,
-            backgroundColor: pinMsg.type==="ok" ? "#f0fdf4" : "#fef2f2",
+            backgroundColor: pinMsg.type==="ok" ? "#f1f7f2" : "#fef2f2",
             color: pinMsg.type==="ok" ? "#065f46" : "#991b1b",
-            border: `1px solid ${pinMsg.type==="ok" ? "#86efac" : "#fca5a5"}`}}>
+            border: `1px solid ${pinMsg.type==="ok" ? "#a9cdb5" : "#e0b4ae"}`}}>
             {pinMsg.text}
           </div>
         )}
@@ -5067,7 +5264,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
         <p style={{fontSize:13,color:"#7f1d1d",marginTop:0}}>Estas acciones afectan todos los datos de la app y no se pueden deshacer. Piden escribir una palabra para confirmar.</p>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
           <button style={{...S.btn,...S.btnS}} onClick={resetToDefault}>🔄 Restaurar datos Excel 2025</button>
-          <button style={{...S.btn,padding:"10px 20px",borderRadius:8,border:"1px solid #fca5a5",backgroundColor:"#fef2f2",color:"#991b1b",fontWeight:600,fontSize:13,cursor:"pointer"}} onClick={clearAll}>🗑️ Borrar Todo</button>
+          <button style={{...S.btn,padding:"10px 20px",borderRadius:8,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#991b1b",fontWeight:600,fontSize:13,cursor:"pointer"}} onClick={clearAll}>🗑️ Borrar Todo</button>
         </div>
       </div>
     </div>
@@ -5137,7 +5334,7 @@ function Reglamento({ hcp2026, saveHcp2026, isAdmin, year, temporada }) {
   return (
     <>
       {year >= 2027 && (
-        <div style={{...S.card,maxWidth:960,borderLeft:"4px solid #f59e0b",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
+        <div style={{...S.card,maxWidth:960,borderLeft:"4px solid #b7791f",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
           El reglamento {year} aún no está cargado. Se muestra el de 2026.
         </div>
       )}
@@ -5237,7 +5434,7 @@ function Reglamento2026({hcp2026, saveHcp2026, isAdmin}) {
 
       {section==="hcp2026" && <div style={S.card}>
         <h2 style={S.cardTitle}>Handicaps Iniciales 2026</h2>
-        <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>Menor entre GP 2025 y Federación Marzo 2026</p>
+        <p style={{fontSize:12,color:"#4b5563",marginBottom:12}}>Menor entre GP 2025 y Federación Marzo 2026</p>
         <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
           <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th>
           <th style={S.th}>GP 2025</th><th style={S.th}>Fed 03/26</th>
@@ -5432,7 +5629,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
   return (
     <div style={S.view}>
       <div style={S.hdr}>
-        <h1 style={S.title}>🍻 Copa del Picado</h1>
+        <h1 style={S.title}>Copa del Picado</h1>
         <div style={S.sub}>Un día, una tarjeta. Stableford con el último HCP Grosspi. Gana el mejor neto; los {PICADO_TOP_EXCLUIDOS} primeros del campeonato no pueden ganarla.</div>
       </div>
 
@@ -5443,7 +5640,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
               onClick={() => { setSelYear(y); setAbierto(null); setMsg(null); }}>{y}</button>
             {isAdmin && (
               <button title={`Borrar la edición ${y}`} aria-label={`Borrar la edición ${y}`}
-                style={{ ...S.chip, borderLeft: "none", borderTopLeftRadius: 0, borderBottomLeftRadius: 0, padding: "6px 9px", color: "#b91c1c", fontWeight: 700, ...(year === y ? { backgroundColor: "#1a472a", borderColor: "#1a472a", color: "#fca5a5" } : {}) }}
+                style={{ ...S.chip, borderLeft: "none", borderTopLeftRadius: 0, borderBottomLeftRadius: 0, padding: "6px 9px", color: "#9b2c2c", fontWeight: 700, ...(year === y ? { backgroundColor: "#1a472a", borderColor: "#1a472a", color: "#e0b4ae" } : {}) }}
                 onClick={() => borrarEdicion(y)}>✕</button>
             )}
           </span>
@@ -5452,8 +5649,8 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
       </div>
 
       {msg && <div style={{ padding: "10px 14px", borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 600,
-        backgroundColor: msg.type === "ok" ? "#f0fdf4" : "#fef2f2", color: msg.type === "ok" ? "#166534" : "#991b1b",
-        border: `1px solid ${msg.type === "ok" ? "#86efac" : "#fca5a5"}` }}>{msg.text}</div>}
+        backgroundColor: msg.type === "ok" ? "#f1f7f2" : "#fef2f2", color: msg.type === "ok" ? "#166534" : "#991b1b",
+        border: `1px solid ${msg.type === "ok" ? "#a9cdb5" : "#e0b4ae"}` }}>{msg.text}</div>}
 
       {!ed && (
         <div style={S.card}>
@@ -5469,7 +5666,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12, fontSize: 16, color: "#1f2937" }}>
           <span>📅 <b>{fmtFecha(ed.date)}</b></span>
           <span style={{ fontSize: 13, fontWeight: 700, borderRadius: 12, padding: "3px 10px",
-            backgroundColor: finalizada ? "#e5e7eb" : "#dcfce7", color: finalizada ? "#374151" : "#166534" }}>
+            backgroundColor: finalizada ? "#e5e7eb" : "#e3efe6", color: finalizada ? "#374151" : "#166534" }}>
             {finalizada ? "Finalizada" : "En juego"}
           </span>
         </div>
@@ -5487,14 +5684,14 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
               if (finalizada) guardar({ [`${year}/status`]: "abierta" }, "Edición reabierta").catch(() => {});
               else if (confirm(`¿Finalizar la Copa del Picado ${year}? ${lider ? `Campeón: ${lider.name} (${lider.net} pts).` : ""}`)) guardar({ [`${year}/status`]: "finalizada" }, "Edición finalizada").catch(() => {});
             }}>{finalizada ? "↩️ Reabrir" : "🏁 Finalizar"}</button>
-            {rows.length > 0 && <button style={{ ...S.btn, ...S.btnS, color: "#b91c1c" }} onClick={vaciarTarjetas}>🗑 Borrar tarjetas</button>}
+            {rows.length > 0 && <button style={{ ...S.btn, ...S.btnS, color: "#9b2c2c" }} onClick={vaciarTarjetas}>🗑 Borrar tarjetas</button>}
             <label style={{ ...S.btn, ...S.btnS, display: "flex", alignItems: "center", gap: 6 }}>📅
               <input type="date" value={ed.date || ""} style={{ border: "none", fontSize: 13, background: "transparent" }}
                 onChange={e => e.target.value && guardar({ [`${year}/date`]: e.target.value }).catch(() => {})} />
             </label>
           </div>
         )}
-        {finalizada && isAdmin && <div style={{ fontSize: 12, color: "#6b7280", marginTop: -6, marginBottom: 12 }}>Edición finalizada: reábrela para cargar o corregir tarjetas.</div>}
+        {finalizada && isAdmin && <div style={{ fontSize: 12, color: "#4b5563", marginTop: -6, marginBottom: 12 }}>Edición finalizada: reábrela para cargar o corregir tarjetas.</div>}
 
         <div style={S.card}>
           <div style={{ ...S.cardHdr, flexWrap: "wrap", gap: 8 }}>
@@ -5510,8 +5707,8 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
               <thead><tr>
                 <th style={{ ...S.th, width: 36 }}>Pos</th>
                 <th style={{ ...S.th, textAlign: "left" }}>Jugador</th>
-                <th style={S.th}>HCP</th>
-                <th style={S.th} className={isAdmin && !finalizada ? "col-sec" : undefined}>Golpes</th>
+                <th style={S.th} className={isAdmin && !finalizada ? "col-sec" : undefined}>HCP</th>
+                <th style={S.th} className="col-sec">Golpes</th>
                 <th style={{ ...S.th, color: "#1a472a" }}>{tabla === "net" ? "Neto" : "Gross"}</th>
                 {isAdmin && !finalizada && <th style={{ ...S.th, width: 30 }}></th>}
               </tr></thead>
@@ -5521,22 +5718,22 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
                     <tr style={{ ...S.tr, cursor: "pointer", backgroundColor: abierto === r.pid ? "#f0f7f0" : undefined, opacity: tabla === "net" && r.excluido ? 0.6 : 1 }}
                       onClick={() => setAbierto(abierto === r.pid ? null : r.pid)}>
                       <td style={S.td}>
-                        {r.pos == null ? <span style={{ color: "#6b7280" }}>—</span>
-                          : r.pos <= 3 && !r.empate ? <span style={{ fontSize: 16 }}>{["🥇", "🥈", "🥉"][r.pos - 1]}</span>
+                        {r.pos == null ? <span style={{ color: "#4b5563" }}>—</span>
+                          : r.pos <= 3 && !r.empate ? <Medalla i={r.pos - 1} />
                           : <span style={S.rank}>{r.empate ? "T" : ""}{r.pos}</span>}
                       </td>
                       <td style={{ ...S.td, textAlign: "left", fontWeight: 600, whiteSpace: "normal" }}>
                         {r.name}
-                        {r.excluido && <span title="Top 3 del campeonato: no puede ganar el Picado" style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: "#92400e", backgroundColor: "#fef3c7", borderRadius: 4, padding: "1px 5px", whiteSpace: "nowrap" }}>TOP {PICADO_TOP_EXCLUIDOS} COPA</span>}
+                        {r.excluido && <span title="Top 3 del campeonato: no puede ganar el Picado" style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: "#92400e", backgroundColor: "#f6ecd2", borderRadius: 4, padding: "1px 5px", whiteSpace: "nowrap" }}>TOP {PICADO_TOP_EXCLUIDOS} COPA</span>}
                       </td>
-                      <td style={S.td}>{r.hcp}</td>
-                      <td style={S.td} className={isAdmin && !finalizada ? "col-sec" : undefined}>{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
-                      <td style={{ ...S.td, fontWeight: 800, color: "#1a472a", fontSize: 15 }}>{tabla === "net" ? r.net : r.gross}</td>
+                      <td style={S.td} className={isAdmin && !finalizada ? "col-sec" : undefined}>{r.hcp}</td>
+                      <td style={S.td} className="col-sec">{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
+                      <td style={{ ...S.td, fontWeight: 800, color: "#1a472a", fontSize: 19 }}>{tabla === "net" ? r.net : r.gross}</td>
                       {isAdmin && !finalizada && (
                         <td style={{ ...S.td, padding: "4px 2px" }}>
                           <button title={`Eliminar tarjeta de ${r.name}`} aria-label={`Eliminar tarjeta de ${r.name}`}
                             onClick={(e) => { e.stopPropagation(); borrarTarjeta(r); }}
-                            style={{ width: 28, height: 28, borderRadius: "50%", border: "1px solid #fecaca", backgroundColor: "#fff", color: "#b91c1c", fontSize: 13, fontWeight: 700, cursor: "pointer", lineHeight: 1 }}>✕</button>
+                            style={{ width: 36, height: 36, borderRadius: "50%", border: "1px solid #d4a09a", backgroundColor: "#fff", color: "#9b2c2c", fontSize: 15, fontWeight: 700, cursor: "pointer", lineHeight: 1 }}>✕</button>
                         </td>
                       )}
                     </tr>
@@ -5555,7 +5752,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
             </table></div>
           )}
           {rows.length > 0 && (
-            <div style={{ fontSize: 11, color: "#6b7280", marginTop: 10, lineHeight: 1.5 }}>
+            <div style={{ fontSize: 11, color: "#4b5563", marginTop: 10, lineHeight: 1.5 }}>
               Toca un jugador para ver su tarjeta. Empates: se desempata por los últimos 9, 6, 3 y último hoyo{tabla === "net" ? "; si persiste, T = empate" : ""}.
               {rows.some(r => r.levanto > 0) && " * levantó en algún hoyo (0 pts)."}
               {tabla === "net" && top3.length > 0 && ` Top ${PICADO_TOP_EXCLUIDOS} del campeonato ${year}: juegan pero no tienen posición.`}
@@ -5566,16 +5763,16 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
 
       {palmares.length > 0 && (
         <div style={S.card}>
-          <h2 style={S.cardTitle}>🏆 Palmarés</h2>
+          <h2 style={S.cardTitle}>Palmarés</h2>
           {palmares.map(p => (
             <div key={p.y} style={S.roundRow} onClick={() => { setSelYear(p.y); setAbierto(null); window.scrollTo(0, 0); }}>
               <div>
                 <div style={{ fontWeight: 700 }}>{p.y}</div>
-                <div style={{ fontSize: 11, color: "#6b7280" }}>{fmtFecha(p.date)} · {p.n} jugadores</div>
+                <div style={{ fontSize: 11, color: "#4b5563" }}>{fmtFecha(p.date)} · {p.n} jugadores</div>
               </div>
               <div style={{ textAlign: "right" }}>
                 <div style={{ fontWeight: 600 }}>{p.campeon ? p.campeon.name : "—"}</div>
-                <div style={{ fontSize: 11, color: "#6b7280" }}>{p.campeon ? `${p.campeon.net} pts · ${p.status === "finalizada" ? "campeón" : "líder"}` : "sin tarjetas"}</div>
+                <div style={{ fontSize: 11, color: "#4b5563" }}>{p.campeon ? `${p.campeon.net} pts · ${p.status === "finalizada" ? "campeón" : "líder"}` : "sin tarjetas"}</div>
               </div>
             </div>
           ))}
@@ -5587,29 +5784,10 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
 
 function PicadoDetalle({ r, year, isAdmin, finalizada, guardar, onCorregir }) {
   const [hcpEdit, setHcpEdit] = useState(String(r.hcp ?? ""));
-  const bloque = (desde) => (
-    <table style={{ ...S.tbl, fontSize: 12, tableLayout: "fixed" }}>
-      <tbody>
-        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280", width: 44 }}>Hoyo</td>
-          {COURSE.pars.slice(desde, desde + 9).map((_, i) => <td key={i} style={{ ...S.tdS, fontWeight: 700 }}>{desde + i + 1}</td>)}
-          <td style={{ ...S.tdS, fontWeight: 700, width: 34 }}>{desde ? "IN" : "OUT"}</td></tr>
-        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Par</td>
-          {COURSE.pars.slice(desde, desde + 9).map((p, i) => <td key={i} style={{ ...S.tdS, color: "#6b7280" }}>{p}</td>)}
-          <td style={{ ...S.tdS, color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td></tr>
-        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Golpes</td>
-          {r.holes.slice(desde, desde + 9).map((s, i) => (
-            <td key={i} style={{ ...S.tdS, fontWeight: 700, color: s ? scoreColor(s, COURSE.pars[desde + i]) : "#9ca3af" }}>{s || "–"}</td>
-          ))}
-          <td style={{ ...S.tdS, fontWeight: 700 }}>{desde ? r.vuelta : r.ida}</td></tr>
-        <tr><td style={{ ...S.tdS, textAlign: "left", color: "#6b7280" }}>Neto</td>
-          {r.netByHole.slice(desde, desde + 9).map((n, i) => <td key={i} style={S.tdS}>{n}</td>)}
-          <td style={{ ...S.tdS, fontWeight: 700, color: "#1a472a" }}>{r.netByHole.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td></tr>
-      </tbody>
-    </table>
-  );
   return (
     <div style={{ backgroundColor: "#fafbf9", border: "1px solid #e5e7eb", borderRadius: 8, padding: 10 }}>
-      <div style={{ overflowX: "auto" }}>{bloque(0)}<div style={{ height: 8 }} />{bloque(9)}</div>
+      <TarjetaHoyos golpes={r.holes} puntos={r.netByHole} />
+      <LeyendaGolpes />
       <div style={{ fontSize: 12, color: "#374151", marginTop: 8 }}>
         <b>{r.strokes}</b> golpes · HCP <b>{r.hcp}</b> · <b>{r.net}</b> pts neto · <b>{r.gross}</b> pts gross
       </div>
@@ -5622,7 +5800,7 @@ function PicadoDetalle({ r, year, isAdmin, finalizada, guardar, onCorregir }) {
             <button style={{ ...S.btn, ...S.btnS, padding: "8px 10px" }} disabled={hcpEdit === "" || Number(hcpEdit) === r.hcp}
               onClick={() => guardar({ [`${year}/scores/${r.pid}/hcp`]: Number(hcpEdit) }, `HCP de ${r.name} actualizado a ${hcpEdit}`).catch(() => {})}>Guardar</button>
           </span>
-          <button style={{ ...S.btn, ...S.btnS, padding: "8px 12px", color: "#b91c1c", marginLeft: "auto" }}
+          <button style={{ ...S.btn, ...S.btnS, padding: "8px 12px", color: "#9b2c2c", marginLeft: "auto" }}
             onClick={() => confirm(`¿Eliminar la tarjeta de ${r.name} del Picado ${year}?`) && guardar({ [`${year}/scores/${r.pid}`]: null }, `Tarjeta de ${r.name} eliminada`).catch(() => {})}>🗑 Eliminar</button>
         </div>
       )}
@@ -5648,7 +5826,7 @@ function PicadoNuevaEdicion({ ediciones, onCreate, onCancel }) {
         <input style={{ ...S.input, marginBottom: 12 }} inputMode="numeric" value={y} onChange={e => setY(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))} />
         <label style={S.label}>Fecha en que se juega</label>
         <input style={{ ...S.input, marginBottom: 6 }} type="date" value={d} onChange={e => setD(e.target.value)} />
-        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 14, lineHeight: 1.5 }}>
+        <div style={{ fontSize: 12, color: "#4b5563", marginBottom: 14, lineHeight: 1.5 }}>
           El HCP de cada jugador será el último HCP Grosspi del año, considerando las rondas jugadas antes de esta fecha.
         </div>
         {existe && <div style={{ fontSize: 12, color: "#991b1b", marginBottom: 10 }}>Ya existe la edición {yn}.</div>}
@@ -5785,7 +5963,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
   const encabezado = (
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
       <div>
-        <div style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", letterSpacing: "0.04em" }}>COPA DEL PICADO {year} · {cargados} CARGADOS</div>
+        <div style={{ fontSize: 11, fontWeight: 700, color: "#4b5563", letterSpacing: "0.04em" }}>COPA DEL PICADO {year} · {cargados} CARGADOS</div>
         <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f" }}>
           {step === 1 ? "¿Quiénes van en la tarjeta?" : step === 2 ? "Scores" : step === 3 ? "Revisar y guardar" : "Tarjeta guardada"}
         </div>
@@ -5802,7 +5980,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
     return (
       <div style={{ ...S.view, maxWidth: 560 }}>
         {encabezado}
-        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 10 }}>Márcalos en el orden en que aparecen en la tarjeta (máx. {PICADO_MAX_TARJETA}).</div>
+        <div style={{ fontSize: 12, color: "#4b5563", marginBottom: 10 }}>Márcalos en el orden en que aparecen en la tarjeta (máx. {PICADO_MAX_TARJETA}).</div>
         <input style={{ ...S.input, marginBottom: 10, padding: "11px 12px" }} placeholder="🔍 Buscar jugador" value={q} onChange={e => setQ(e.target.value)} />
         <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 90 }}>
           {lista.map(p => {
@@ -5819,14 +5997,14 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
                   {p.name}
                   {top3.includes(p.id) && <span style={{ marginLeft: 6, fontSize: 10, color: "#92400e" }}>TOP {PICADO_TOP_EXCLUIDOS}</span>}
                 </span>
-                <span style={{ fontSize: 12, color: "#6b7280" }}>HCP {scoresEd[p.id]?.hcp ?? hcpFor(p.id)}</span>
-                {ya && <span style={{ fontSize: 10, fontWeight: 700, color: "#166534", backgroundColor: "#dcfce7", borderRadius: 4, padding: "2px 6px" }}>✓ CARGADO</span>}
+                <span style={{ fontSize: 12, color: "#4b5563" }}>HCP {scoresEd[p.id]?.hcp ?? hcpFor(p.id)}</span>
+                {ya && <span style={{ fontSize: 10, fontWeight: 700, color: "#166534", backgroundColor: "#e3efe6", borderRadius: 4, padding: "2px 6px" }}>✓ CARGADO</span>}
               </button>
             );
           })}
         </div>
         <div style={{ position: "sticky", bottom: 0, padding: "10px 0 12px", background: "linear-gradient(transparent, #f5f7f3 30%)" }}>
-          {sel.some(pid => scoresEd[pid]) && <div style={{ fontSize: 12, color: "#92400e", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: "7px 10px", marginBottom: 8 }}>
+          {sel.some(pid => scoresEd[pid]) && <div style={{ fontSize: 12, color: "#92400e", backgroundColor: "#fffbeb", border: "1px solid #ead9a8", borderRadius: 8, padding: "7px 10px", marginBottom: 8 }}>
             {sel.filter(pid => scoresEd[pid]).map(nameOf).join(", ")} ya {sel.filter(pid => scoresEd[pid]).length > 1 ? "tienen" : "tiene"} tarjeta: se corrige la existente.</div>}
           <button style={{ ...S.btn, ...S.btnP, width: "100%", padding: "15px 18px", fontSize: 16, opacity: sel.length ? 1 : 0.4 }} disabled={!sel.length}
             onClick={() => { setSt(s => ({ ...s, step: 2 })); setCur({ p: 0, h: 0 }); window.scrollTo(0, 0); }}>
@@ -5849,9 +6027,9 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
             <td style={{ fontSize: 10, fontWeight: 700, textAlign: "center" }}>{desde ? "IN" : "OUT"}</td>
           </tr>
           <tr style={{ backgroundColor: "#f3f4f6" }}>
-            <td style={{ fontSize: 10, padding: "2px 4px", color: "#6b7280" }}>Par</td>
-            {COURSE.pars.slice(desde, desde + 9).map((p, i) => <td key={i} style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{p}</td>)}
-            <td style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
+            <td style={{ fontSize: 10, padding: "2px 4px", color: "#4b5563" }}>Par</td>
+            {COURSE.pars.slice(desde, desde + 9).map((p, i) => <td key={i} style={{ fontSize: 11, textAlign: "center", color: "#4b5563" }}>{p}</td>)}
+            <td style={{ fontSize: 11, textAlign: "center", color: "#4b5563" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
           </tr>
           {sel.map((pid, pi) => {
             const row = grid[pid] || vacio();
@@ -5863,7 +6041,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
               <tr key={pid} style={{ borderTop: "1px solid #e5e7eb", backgroundColor: cur.p === pi ? "#f0f7f0" : "#fff" }}>
                 <td style={{ padding: "3px 4px", overflow: "hidden" }} onClick={() => setCur({ p: pi, h: desde })}>
                   <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombre}</div>
-                  <div style={{ fontSize: 9, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
+                  <div style={{ fontSize: 9, color: "#4b5563", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
                 </td>
                 {parte.map((v, i) => {
                   const h = desde + i;
@@ -5873,7 +6051,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
                       style={{ textAlign: "center", height: 40, cursor: "pointer", padding: 0,
                         fontSize: 16, fontWeight: 800, color: v === 0 ? "#9ca3af" : v ? scoreColor(v, COURSE.pars[h]) : "#d1d5db",
                         outline: activo ? "3px solid #1a472a" : "none", outlineOffset: -3,
-                        backgroundColor: activo ? "#dcfce7" : undefined, borderLeft: "1px solid #f3f4f6" }}>
+                        backgroundColor: activo ? "#e3efe6" : undefined, borderLeft: "1px solid #f3f4f6" }}>
                       {v === 0 ? "–" : v ?? "·"}
                     </td>
                   );
@@ -5905,7 +6083,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
           {resultados.map((r, i) => (
             <div key={r.pid} onClick={() => setCur({ p: i, h: cur.h })} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, padding: "4px 8px", borderRadius: 6, backgroundColor: cur.p === i ? "#f0f7f0" : "transparent" }}>
               <span><b>{i + 1}. {r.name}</b> · HCP {r.hcp}</span>
-              <span>{r.strokes || 0} golpes · <b style={{ color: "#1a472a" }}>{r.net} pts</b>{r.vacios ? <span style={{ color: "#6b7280" }}> · faltan {r.vacios}</span> : " ✓"}</span>
+              <span>{r.strokes || 0} golpes · <b style={{ color: "#1a472a" }}>{r.net} pts</b>{r.vacios ? <span style={{ color: "#4b5563" }}> · faltan {r.vacios}</span> : " ✓"}</span>
             </div>
           ))}
         </div>
@@ -5914,7 +6092,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} onClick={() => tecla(k)}>{k}</button>)}
             <button style={kb} onClick={() => tecla(11)}>11</button>
             <button style={kb} onClick={() => tecla(12)}>12</button>
-            <button style={{ ...kb, fontSize: 12, color: "#6b7280" }} onClick={() => tecla(0)}>Levantó</button>
+            <button style={{ ...kb, fontSize: 12, color: "#4b5563" }} onClick={() => tecla(0)}>Levantó</button>
             <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla("<")}>◀</button>
             <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla(">")}>▶</button>
           </div>
@@ -5933,11 +6111,11 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
     return (
       <div style={{ ...S.view, maxWidth: 560 }}>
         {encabezado}
-        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 10 }}>Compara IDA / VUELTA / TOTAL con lo que dice la tarjeta física.</div>
+        <div style={{ fontSize: 12, color: "#4b5563", marginBottom: 10 }}>Compara IDA / VUELTA / TOTAL con lo que dice la tarjeta física.</div>
         {resultados.map(r => {
           const ya = !!scoresEd[r.pid];
           return (
-            <div key={r.pid} style={{ ...S.card, padding: 12, borderColor: r.vacios ? "#fca5a5" : "#e5e7eb" }}>
+            <div key={r.pid} style={{ ...S.card, padding: 12, borderColor: r.vacios ? "#e0b4ae" : "#e5e7eb" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <div style={{ fontWeight: 700, fontSize: 15 }}>{r.name}</div>
                 <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>HCP
@@ -5949,12 +6127,12 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
                 {[["Ida", r.ida], ["Vuelta", r.vuelta], ["Total", r.strokes], ["Neto", r.net], ["Gross", r.gross]].map(([l, v], i) => (
                   <div key={l} style={{ backgroundColor: i === 3 ? "#f0f7f0" : "#f9fafb", borderRadius: 6, padding: "6px 2px" }}>
                     <div style={{ fontSize: 17, fontWeight: 800, color: i === 3 ? "#1a472a" : "#0f1f0f" }}>{v}</div>
-                    <div style={{ fontSize: 9, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.04em" }}>{l}</div>
+                    <div style={{ fontSize: 9, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.04em" }}>{l}</div>
                   </div>
                 ))}
               </div>
               {r.vacios > 0 && <div style={{ fontSize: 12, color: "#991b1b", marginTop: 8 }}>Faltan {r.vacios} hoyo{r.vacios > 1 ? "s" : ""}. Usa "Levantó" si no terminó un hoyo.</div>}
-              {r.levanto > 0 && <div style={{ fontSize: 12, color: "#6b7280", marginTop: 6 }}>Levantó en {r.levanto} hoyo{r.levanto > 1 ? "s" : ""} (0 pts).</div>}
+              {r.levanto > 0 && <div style={{ fontSize: 12, color: "#4b5563", marginTop: 6 }}>Levantó en {r.levanto} hoyo{r.levanto > 1 ? "s" : ""} (0 pts).</div>}
               {String(hcps[r.pid]) !== String(scoresEd[r.pid]?.hcp ?? hcpFor(r.pid)) && <div style={{ fontSize: 12, color: "#92400e", marginTop: 6 }}>HCP modificado a mano (último HCP Grosspi: {hcpFor(r.pid)}).</div>}
               {ya && <div style={{ fontSize: 12, color: "#92400e", marginTop: 6 }}>Reemplaza la tarjeta ya cargada ({scoresEd[r.pid].hcp != null ? `${picadoResult(scoresEd[r.pid].holes, scoresEd[r.pid].hcp).net} pts` : ""}).</div>}
             </div>
@@ -5974,7 +6152,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
   return (
     <div style={{ ...S.view, maxWidth: 560 }}>
       {encabezado}
-      <div style={{ ...S.card, textAlign: "center", padding: 24, borderColor: ultimo?.ok ? "#86efac" : "#fde68a", backgroundColor: ultimo?.ok ? "#f0fdf4" : "#fffbeb" }}>
+      <div style={{ ...S.card, textAlign: "center", padding: 24, borderColor: ultimo?.ok ? "#a9cdb5" : "#ead9a8", backgroundColor: ultimo?.ok ? "#f1f7f2" : "#fffbeb" }}>
         <div style={{ fontSize: 34 }}>{ultimo?.ok ? "✅" : "⚠️"}</div>
         <div style={{ fontWeight: 700, fontSize: 15, marginTop: 6 }}>{ultimo?.nombres?.join(" · ")}</div>
         <div style={{ fontSize: 13, color: ultimo?.ok ? "#166534" : "#92400e", marginTop: 6 }}>{ultimo?.ok ? `Guardada. Van ${cargados} tarjetas en el Picado ${year}.` : ultimo?.err}</div>
@@ -5994,13 +6172,13 @@ const S = {
   logoWrap:{padding:"16px 20px",borderBottom:"1px solid #2d4a2d",display:"flex",justifyContent:"center"},
   logoImg:{width:100,borderRadius:8},
   navList:{flex:1,padding:"12px 10px",display:"flex",flexDirection:"column",gap:1},
-  navBtn:{display:"flex",alignItems:"center",gap:10,padding:"10px 10px",borderRadius:8,border:"none",backgroundColor:"transparent",color:"#d6e4d6",fontSize:15,fontWeight:600,cursor:"pointer",textAlign:"left",width:"100%",transition:"all 0.15s"},
+  navBtn:{display:"flex",alignItems:"center",gap:12,padding:"11px 12px",borderRadius:8,border:"none",backgroundColor:"transparent",color:"#e3ede3",fontSize:16,fontWeight:600,cursor:"pointer",textAlign:"left",width:"100%",transition:"all 0.15s"},
   navActive:{backgroundColor:"#2d4a2d",color:"#fff"},
   sideFooter:{padding:"12px 16px",borderTop:"1px solid #2d4a2d"},
   yearSelector:{display:"flex",gap:4,padding:"8px 10px",borderBottom:"1px solid #2d4a2d"},
-  yearBtn:{flex:1,padding:"6px 8px",borderRadius:6,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#7a9a7a",fontSize:12,fontWeight:600,cursor:"pointer",textAlign:"center",transition:"all 0.15s"},
+  yearBtn:{flex:1,padding:"6px 8px",borderRadius:6,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#c3d6c3",fontSize:15,fontWeight:700,cursor:"pointer",textAlign:"center",transition:"all 0.15s"},
   yearBtnActive:{backgroundColor:"#4a7a4a",color:"#fff",borderColor:"#4a7a4a"},
-  footLabel:{fontSize:12,color:"#a8bfa8"},
+  footLabel:{fontSize:13,color:"#c3d6c3"},
   main:{flex:1,minWidth:0,marginLeft:230,padding:"20px 28px",maxWidth:1100},
   view:{maxWidth:960},
   hdr:{marginBottom:20},
@@ -6012,7 +6190,7 @@ const S = {
   kpiLbl:{fontSize:12,color:"#4b5563",marginTop:2,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.04em"},
   card:{backgroundColor:"#fff",borderRadius:10,padding:16,marginBottom:14,border:"1px solid #e5e7eb",boxShadow:"0 1px 2px rgba(0,0,0,0.04)"},
   cardHdr:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12},
-  cardTitle:{fontSize:17,fontWeight:700,color:"#0f1f0f",margin:"0 0 12px"},
+  cardTitle:{fontSize:19,fontWeight:700,color:"#0f1f0f",margin:"0 0 12px"},
   tblWrap:{overflowX:"auto",margin:"0 -4px",padding:"0 4px"},
   tbl:{width:"100%",borderCollapse:"collapse",fontSize:15},
   th:{padding:"9px 6px",textAlign:"center",fontWeight:700,color:"#4b5563",borderBottom:"2px solid #e5e7eb",fontSize:12,textTransform:"uppercase",letterSpacing:"0.03em",whiteSpace:"nowrap"},
@@ -6020,24 +6198,24 @@ const S = {
   tr:{borderBottom:"1px solid #f3f4f6",transition:"background-color 0.1s"},
   td:{padding:"10px 6px",textAlign:"center",whiteSpace:"nowrap"},
   tdS:{padding:"5px 3px",textAlign:"center",fontSize:13,whiteSpace:"nowrap"},
-  rank:{display:"inline-flex",alignItems:"center",justifyContent:"center",width:28,height:28,borderRadius:"50%",fontSize:13,fontWeight:700,backgroundColor:"#eef0ec",color:"#374151"},
+  rank:{display:"inline-flex",alignItems:"center",justifyContent:"center",width:30,height:30,borderRadius:"50%",fontSize:14,fontWeight:700,backgroundColor:"#eef0ec",color:"#1f2937"},
   rank0:{backgroundColor:"transparent",fontSize:16},
   rank1:{backgroundColor:"transparent",fontSize:16},
   rank2:{backgroundColor:"transparent",fontSize:16},
-  link:{border:"none",backgroundColor:"transparent",color:"#1a472a",fontWeight:700,fontSize:14,cursor:"pointer",padding:"8px 4px",minHeight:40},
-  back:{border:"none",backgroundColor:"transparent",color:"#1a472a",fontWeight:700,fontSize:16,cursor:"pointer",padding:"6px 0 14px",minHeight:40},
+  link:{border:"none",backgroundColor:"transparent",color:"#1a472a",fontWeight:700,fontSize:15,cursor:"pointer",padding:"10px 6px",minHeight:46},
+  back:{border:"none",backgroundColor:"transparent",color:"#1a472a",fontWeight:700,fontSize:16,cursor:"pointer",padding:"6px 0 14px",minHeight:46},
   roundRow:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:"1px solid #f3f4f6",cursor:"pointer",transition:"background-color 0.1s"},
   roundCard:{display:"flex",alignItems:"center",padding:"14px 16px",backgroundColor:"#fff",borderRadius:8,border:"1px solid #e5e7eb",marginBottom:6,cursor:"pointer",transition:"all 0.15s"},
   playerGrid:{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10},
   playerCard:{backgroundColor:"#fff",borderRadius:10,padding:14,border:"1px solid #e5e7eb",cursor:"pointer",transition:"all 0.15s"},
-  avatar:{width:38,height:38,borderRadius:"50%",backgroundColor:"#d1fae5",color:"#1a472a",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,fontSize:16},
-  chip:{padding:"9px 15px",minHeight:40,borderRadius:20,border:"1px solid #9ca3af",backgroundColor:"#fff",color:"#1f2937",fontSize:14,fontWeight:600,cursor:"pointer",transition:"all 0.15s"},
+  avatar:{width:38,height:38,borderRadius:"50%",backgroundColor:"#dcebe1",color:"#1a472a",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,fontSize:16},
+  chip:{padding:"10px 16px",minHeight:46,borderRadius:23,border:"1px solid #9ca3af",backgroundColor:"#fff",color:"#1f2937",fontSize:14,fontWeight:600,cursor:"pointer",transition:"all 0.15s"},
   dropZone:{border:"2px dashed #d1d5db",borderRadius:14,padding:28,textAlign:"center",cursor:"pointer",transition:"all 0.2s",backgroundColor:"#fff",minHeight:180,display:"flex",alignItems:"center",justifyContent:"center"},
   btn:{cursor:"pointer",transition:"all 0.15s",whiteSpace:"nowrap"},
-  btnP:{padding:"11px 18px",minHeight:44,borderRadius:10,border:"none",backgroundColor:"#1a472a",color:"#fff",fontWeight:700,fontSize:15},
-  btnS:{padding:"11px 18px",minHeight:44,borderRadius:10,border:"1px solid #9ca3af",backgroundColor:"#fff",color:"#1f2937",fontWeight:600,fontSize:15},
+  btnP:{padding:"12px 18px",minHeight:48,borderRadius:10,border:"none",backgroundColor:"#1a472a",color:"#fff",fontWeight:700,fontSize:15},
+  btnS:{padding:"12px 18px",minHeight:48,borderRadius:10,border:"1px solid #9ca3af",backgroundColor:"#fff",color:"#1f2937",fontWeight:600,fontSize:15},
   label:{display:"block",fontSize:13,fontWeight:700,color:"#374151",marginBottom:4,textTransform:"uppercase",letterSpacing:"0.03em"},
-  input:{width:"100%",padding:"10px 12px",minHeight:44,borderRadius:8,border:"1px solid #9ca3af",fontSize:16,outline:"none",boxSizing:"border-box"},
+  input:{width:"100%",padding:"10px 12px",minHeight:48,borderRadius:8,border:"1px solid #9ca3af",fontSize:16,outline:"none",boxSizing:"border-box"},
   empty:{textAlign:"center",padding:"60px 20px",color:"#4b5563",fontSize:15},
   regText:{fontSize:16,lineHeight:1.7,color:"#1f2937"},
   loadScreen:{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100vh"},
@@ -6053,10 +6231,13 @@ if (typeof document !== "undefined") {
   @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap');
   * { box-sizing: border-box; }
   body { margin: 0; }
+  /* Botones, selectores y campos usan la misma tipografía que el resto (por defecto salen en Arial) */
+  button, input, select, textarea { font-family: inherit; }
+  button:focus-visible, select:focus-visible, [role="button"]:focus-visible { outline: 3px solid #b7791f; outline-offset: 2px; }
 
   /* ── Desktop ── */
   .grosspi-hamburger { display: none !important; }
-  .grosspi-topbar, .grosspi-bottomnav, .grosspi-fab, .solo-movil, .solo-movil-flex { display: none !important; }
+  .grosspi-topbar, .grosspi-bottomnav, .solo-movil, .solo-movil-flex { display: none !important; }
   .solo-escritorio-flex { display: flex; }
 
   /* ── Mobile: barra superior, barra inferior y botón de tarjeta ── */
@@ -6064,9 +6245,11 @@ if (typeof document !== "undefined") {
     .grosspi-nav { transform: translateX(-100%); }
     .grosspi-nav.open { transform: translateX(0); }
     .mob-overlay { display: block !important; }
-    main { margin-left: 0 !important; padding: 66px 12px 96px !important; }
+    main { margin-left: 0 !important; padding: 72px 12px 100px !important; }
     .grosspi-topbar, .grosspi-bottomnav { display: flex !important; }
-    .grosspi-fab, .solo-movil { display: block !important; }
+    .solo-movil { display: block !important; }
+    /* Ficha del jugador: en el celular se ve una sección a la vez (pestañas) */
+    .ficha-sec:not(.activa) { display: none !important; }
     .solo-escritorio, .solo-escritorio-flex, .solo-escritorio-inline, .nav-principal, .col-sec { display: none !important; }
     .kpis { grid-template-columns: repeat(3, 1fr) !important; gap: 8px !important; }
     .kpis .kpi-jugadores { display: none !important; }
@@ -6079,19 +6262,23 @@ if (typeof document !== "undefined") {
     .sc-wrap { max-width: calc(100vw - 58px); }
     .tarjeta-jugador { padding: 10px !important; }
     .tarjeta-jugador > div:last-child { gap: 10px !important; }
-    .banner-prueba { top: 58px !important; }
-    .adjunta-sticky { top: 60px !important; }
-    body.cargando .grosspi-bottomnav, body.cargando .grosspi-fab { display: none !important; }
+    .banner-prueba { top: 62px !important; }
+    .adjunta-sticky { top: 64px !important; }
+    body.cargando .grosspi-bottomnav { display: none !important; }
     body.cargando main { padding-bottom: 16px !important; }
   }
 
   button:hover { opacity: 0.88; }
 
-  /* Piso de tamaño de letra: los textos de 9-11px suben a 12-13px, salvo zonas densas
-     (tarjetas hoyo a hoyo) donde 18 columnas deben caber en la pantalla */
-  main [style*="font-size: 9px"]:not(.denso *), main [style*="font-size: 10px"]:not(.denso *) { font-size: 12px !important; }
-  main [style*="font-size: 10.5px"]:not(.denso *), main [style*="font-size: 11px"]:not(.denso *), main [style*="font-size: 11.5px"]:not(.denso *) { font-size: 13px !important; }
-  main [style*="font-size: 12px"]:not(.denso *) { font-size: 13.5px !important; }
+  /* Piso de tamaño de letra, pensado para vista cansada: el texto corriente queda en 16px y el
+     secundario en 14-15px. Las zonas densas (.denso: tarjetas hoyo a hoyo, teclado) fijan su tamaño aparte */
+  main [style*="font-size: 9px"]:not(.denso):not(.denso *), main [style*="font-size: 10px"]:not(.denso):not(.denso *) { font-size: 13px !important; }
+  main [style*="font-size: 10.5px"]:not(.denso):not(.denso *), main [style*="font-size: 11px"]:not(.denso):not(.denso *), main [style*="font-size: 11.5px"]:not(.denso):not(.denso *) { font-size: 14px !important; }
+  main [style*="font-size: 12px"]:not(.denso):not(.denso *), main [style*="font-size: 12.5px"]:not(.denso):not(.denso *) { font-size: 14.5px !important; }
+  main [style*="font-size: 13px"]:not(.denso):not(.denso *), main [style*="font-size: 13.5px"]:not(.denso):not(.denso *) { font-size: 15px !important; }
+  main [style*="font-size: 14px"]:not(.denso):not(.denso *), main [style*="font-size: 15px"]:not(.denso):not(.denso *) { font-size: 16px !important; }
+  /* Encabezados de tabla: en mayúsculas ocupan más, quedan en 13px */
+  main th[style]:not(.denso):not(.denso *) { font-size: 13px !important; }
   /* Letra grande (opción del menú): agranda toda el área de contenido */
   body.letra-grande .contenido { zoom: 1.15; }
   body.letra-grande .grosspi-bottomnav { zoom: 1.1; }
@@ -6104,6 +6291,9 @@ if (typeof document !== "undefined") {
   }
   tr:hover { background-color: #f9fafb; }
   input:focus, select:focus { border-color: #1a472a; box-shadow: 0 0 0 2px rgba(26,71,42,0.1); }
+  /* Campos de golpes al corregir una tarjeta: sin flechitas, para que el número quepa */
+  .tarjeta-hoyos input::-webkit-outer-spin-button, .tarjeta-hoyos input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .tarjeta-hoyos input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
 
