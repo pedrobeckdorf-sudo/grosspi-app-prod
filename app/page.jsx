@@ -1967,7 +1967,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
   const finTemp = temporadaDe(year)?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
   const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
   const datos = [
-    [cerrada ? "HCP" : "HCP próxima ronda", me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—", ""],
+    ["HCP", me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—", ""],
     ["Tarjetas", jugados, jugados > n ? `(${n} cuentan)` : ""],
     cerrada ? ["Promedio", me.avgNet ? me.avgNet.toFixed(1) : "—", ""] : ["Faltan", quedan, quedan === 1 ? "fecha" : "fechas"],
   ];
@@ -1991,9 +1991,12 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
               {dif != null && dif >= 0 && <> · {dif === 0 ? "mismos puntos que el 3°" : `a ${dif} ${dif === 1 ? "punto" : "puntos"} del 3°`}</>}
             </div>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 20px", marginTop: 4, fontSize: 15.5, color: "#4b5563" }}>
+          <div className="denso mt-datos" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
             {datos.map(([l, v, nota]) => (
-              <span key={l} style={{ whiteSpace: "nowrap" }}>{l} <b style={{ color: "#1a472a", fontSize: 18 }}>{v}</b>{nota ? ` ${nota}` : ""}</span>
+              <span key={l} style={{ display: "inline-flex", alignItems: "baseline", gap: 7, whiteSpace: "nowrap", backgroundColor: "#eef5ef", border: "1px solid #d5e4d8", borderRadius: 8, padding: "4px 10px" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.04em" }}>{l}</span>
+                <span><b style={{ fontSize: 18, color: "#1a472a" }}>{v}</b>{nota ? <span style={{ fontSize: 14, color: "#4b5563" }}> {nota}</span> : null}</span>
+              </span>
             ))}
           </div>
         </div>
@@ -6854,6 +6857,8 @@ if (typeof document !== "undefined") {
     .solo-movil { display: block !important; }
     /* Ficha del jugador: en el celular se ve una sección a la vez (pestañas) */
     .ficha-sec:not(.activa) { display: none !important; }
+    .mt-datos { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .mt-datos > span { flex-direction: column; align-items: flex-start !important; gap: 0 !important; white-space: normal !important; padding: 5px 9px !important; }
     .solo-escritorio, .solo-escritorio-flex, .solo-escritorio-inline, .nav-principal, .col-sec { display: none !important; }
     .kpis { grid-template-columns: repeat(3, 1fr) !important; gap: 8px !important; }
     .kpis .kpi-jugadores { display: none !important; }
