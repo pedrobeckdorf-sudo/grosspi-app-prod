@@ -1280,15 +1280,16 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
             {open && (
               <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 10, margin: "0 0 10px" }}>
                 <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 8 }}>
-                  Puntos por ronda{p.tarjetas > n ? ` · en verde las ${n} que cuentan` : ""}
+                  Ronda y puntos{p.tarjetas > n ? ` · en verde las ${n} que cuentan` : ""}
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {Object.entries(porRonda || {}).sort((a, b) => ordenRonda(a[0]) - ordenRonda(b[0])).map(([rn, v]) => {
                     const cuenta = cuentan ? cuentan.has(rn) : true;
                     return (
-                      <span key={rn} style={{ fontSize: 15.5, borderRadius: 8, padding: "5px 9px", fontWeight: cuenta ? 700 : 500,
+                      <span key={rn} style={{ display: "inline-flex", alignItems: "stretch", fontSize: 15.5, borderRadius: 8, overflow: "hidden",
                         backgroundColor: cuenta ? "#1a472a" : "#fff", color: cuenta ? "#fff" : "#374151", border: `1px solid ${cuenta ? "#1a472a" : "#9ca3af"}` }}>
-                        {rondaCorta(rn)} <b>{v}</b>
+                        <span style={{ padding: "5px 7px", fontWeight: 600, backgroundColor: cuenta ? "#3a6b4c" : "#e9ece6" }}>{rondaCorta(rn)}</span>
+                        <span style={{ padding: "5px 8px", minWidth: 32, textAlign: "center", fontWeight: 800, borderLeft: `1px solid ${cuenta ? "rgba(255,255,255,0.6)" : "#9ca3af"}` }}>{v}</span>
                       </span>
                     );
                   })}
