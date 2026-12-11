@@ -1330,18 +1330,18 @@ function EstadoMiTarjeta({ yo, pendingIndex, rounds, puntos }) {
     return dt > -86400000 && dt < 10 * 86400000;
   });
   if (!enRevision.length && !cargadas.length) return null;
-  const caja = { borderRadius: 10, padding: "9px 12px", fontSize: 15.5, lineHeight: 1.4 };
+  const pastilla = { borderRadius: 999, padding: "4px 11px", fontSize: 14.5, lineHeight: 1.35 };
   return (
-    <div style={{ display: "grid", gap: 6, margin: "10px 0 6px" }}>
+    <div className="estado-tarjeta" style={{ display: "flex", flexWrap: "wrap", gap: 6, alignSelf: "center" }}>
       {enRevision.map(e => (
-        <div key={e.id} role="status" style={{ ...caja, backgroundColor: "#f6ecd2", border: "1px solid #d9c48f", color: "#4a3604" }}>
-          <b>Tarjeta en revisión.</b> {e.roundName}{e.date ? `, jugada el ${fechaLarga(e.date)}` : ""}. El admin aún no la carga.
-        </div>
+        <span key={e.id} role="status" style={{ ...pastilla, backgroundColor: "#f8f1dc", border: "1px solid #e4d5a6", color: "#4a3604" }}>
+          <b>En revisión:</b> {e.roundName}{e.date ? ` (${fechaLarga(e.date)})` : ""}
+        </span>
       ))}
       {cargadas.map(r => (
-        <div key={r.id} role="status" style={{ ...caja, backgroundColor: "#e3efe6", border: "1px solid #a9cdb5", color: "#12351f" }}>
-          <b>Tarjeta cargada.</b> {r.name}{puntos?.[r.name] != null ? <>: <b>{puntos[r.name]} puntos</b></> : ""}.
-        </div>
+        <span key={r.id} role="status" style={{ ...pastilla, backgroundColor: "#eef5ef", border: "1px solid #cfe1d4", color: "#1f4d30" }}>
+          <b>✓ Cargada:</b> {r.name}{puntos?.[r.name] != null ? ` · ${puntos[r.name]} puntos` : ""}
+        </span>
       ))}
     </div>
   );
@@ -1974,12 +1974,12 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
         </div>
         <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 44, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
-      <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
         <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
         <div style={{ fontSize: 13, color: "#4b5563" }}>
           {jugados ? <>de {conTarjetas} · <b style={{ color: "#1a472a" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
         </div>
+        <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
       </div>
       {dif != null && dif >= 0 && <div style={{ fontSize: 12, color: "#374151", marginTop: 2 }}>{dif === 0 ? "Mismos puntos que el 3° lugar" : `A ${dif} ${dif === 1 ? "punto" : "puntos"} del 3° lugar`}</div>}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
@@ -2128,21 +2128,19 @@ function AvisoPicado({ ed, year, nav }) {
   const dias = Math.round((fechaLocal(ed.date) - hoy) / 86400000);
   const fin = ed.status === "finalizada";
   if (dias > 45 || dias < -45) return null;
-  const fecha = fechaLocal(ed.date).toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" });
-  const texto = fin ? "Finalizada. Toca para ver los resultados."
-    : dias > 1 ? `${fecha.charAt(0).toUpperCase() + fecha.slice(1)} · faltan ${dias} días`
-    : dias === 1 ? `Se juega mañana, ${fecha}`
-    : dias === 0 ? "Se juega hoy"
-    : `Se jugó el ${fecha}. Toca para ver la tabla.`;
+  const fecha = fechaLocal(ed.date).toLocaleDateString("es-CL", { day: "numeric", month: "short" });
+  const texto = fin ? "ver resultados"
+    : dias > 1 ? `${fecha} · en ${dias} días`
+    : dias === 1 ? `mañana, ${fecha}`
+    : dias === 0 ? "se juega hoy"
+    : `se jugó el ${fecha}`;
   return (
     <button onClick={() => nav("picado")}
-      style={{ ...S.card, display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left", cursor: "pointer", borderLeft: "5px solid #8a6508", color: "#1a2e1a" }}>
-      <span style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: "#f3ecd9", color: "#8a6508", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Icono n="picado" size={27} /></span>
-      <span style={{ flex: 1, minWidth: 0 }}>
-        <span style={{ display: "block", fontSize: 18, fontWeight: 700 }}>Copa del Picado {year}</span>
-        <span style={{ display: "block", fontSize: 15.5, color: "#374151" }}>{texto}</span>
-      </span>
-      <span style={{ color: "#4b5563", display: "flex" }}><Icono n="chevron" size={22} sw={2.2} /></span>
+      style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 8px 6px 12px", minHeight: 40, maxWidth: "100%", borderRadius: 20,
+        border: "1px solid #cfd8cc", backgroundColor: "#fff", color: "#374151", fontSize: 14.5, cursor: "pointer", textAlign: "left" }}>
+      <span style={{ color: "#8a6508", display: "flex" }}><Icono n="picado" size={18} /></span>
+      <span><b style={{ color: "#1a2e1a" }}>Copa del Picado</b> · {texto}</span>
+      <span style={{ color: "#4b5563", display: "flex" }}><Icono n="chevron" size={16} sw={2.2} /></span>
     </button>
   );
 }
@@ -2158,20 +2156,13 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
 
   return (
     <div style={S.view}>
-      <div style={S.hdr}><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={S.sub}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
+      <div style={{...S.hdr, display:"flex", justifyContent:"space-between", alignItems:"flex-end", gap:"10px 16px", flexWrap:"wrap"}}>
+        <div><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={{...S.sub, marginBottom:0}}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
+        <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
+      </div>
 
       <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} pendingIndex={pendingIndex} rounds={rounds} />
-      <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
       <FechaEnCurso year={year} rounds={rounds} players={players} nav={nav} />
-
-      {/* Summary */}
-      {/* En el celular se esconde "Jugadores" y los otros tres quedan en una fila */}
-      <div style={S.grid4} className="kpis solo-escritorio">
-        <div style={S.kpi} className="kpi-jugadores"><div style={S.kpiVal}>{players.length}</div><div style={S.kpiLbl}>Jugadores</div></div>
-        <div style={S.kpi}><div style={S.kpiVal}>{rounds.length}</div><div style={S.kpiLbl}>Rondas {year}</div></div>
-        <div style={S.kpi}><div style={{...S.kpiVal,color:"#8a6508"}}>{rankings[0]?.totalNet||0}</div><div style={S.kpiLbl}>Pts líder<span className="solo-escritorio-inline"> (mejores {mejoresAnio(year)})</span></div></div>
-        <div style={S.kpi}><div style={S.kpiVal}>{rankings[0]?.avgNet?.toFixed(1)||"-"}</div><div style={S.kpiLbl}>Mejor prom.<span className="solo-escritorio-inline">/tarjeta</span></div></div>
-      </div>
 
       {year >= 2027 && !temporadaDe(year) && (
         <div style={{...S.card,borderLeft:"4px solid #b7791f",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
@@ -6911,6 +6902,7 @@ if (typeof document !== "undefined") {
   /* Campos de golpes al corregir una tarjeta: sin flechitas, para que el número quepa */
   .tarjeta-hoyos input::-webkit-outer-spin-button, .tarjeta-hoyos input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .tarjeta-hoyos input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+  @media (min-width: 769px) { .estado-tarjeta { margin-left: auto; justify-content: flex-end; } }
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
 
