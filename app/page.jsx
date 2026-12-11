@@ -4110,6 +4110,25 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
     catch (e) { setMsg({ type: "err", text: e.message === "TIMEOUT" ? "Sin confirmación del servidor (¿sin señal?). Quedó en este teléfono; no cierres la app hasta que vuelva la conexión." : "No se pudo guardar: " + e.message }); throw e; }
   };
 
+  const borrarEdicion = (y) => {
+    const n = Object.keys(picado?.[y]?.scores || {}).length;
+    if (!confirm(`¿Borrar la Copa del Picado ${y} completa${n ? ` con sus ${n} tarjetas` : ""}? No se puede deshacer.`)) return;
+    if (n && !confirm(`Confirma de nuevo: se eliminan las ${n} tarjetas del Picado ${y}.`)) return;
+    if (selYear === y) setSelYear(null);
+    setAbierto(null);
+    guardar({ [`${y}`]: null }, `Copa del Picado ${y} eliminada`).catch(() => {});
+  };
+  const vaciarTarjetas = () => {
+    if (!confirm(`¿Borrar las ${rows.length} tarjetas del Picado ${year}? La edición queda creada y vacía. No se puede deshacer.`)) return;
+    setAbierto(null);
+    guardar({ [`${year}/scores`]: null }, `Tarjetas del Picado ${year} borradas`).catch(() => {});
+  };
+  const borrarTarjeta = (r) => {
+    if (!confirm(`¿Eliminar la tarjeta de ${r.name} del Picado ${year}?`)) return;
+    if (abierto === r.pid) setAbierto(null);
+    guardar({ [`${year}/scores/${r.pid}`]: null }, `Tarjeta de ${r.name} eliminada`).catch(() => {});
+  };
+
   if (modo === "nueva" && isAdmin) {
     return <PicadoNuevaEdicion ediciones={ediciones} onCancel={() => setModo("board")}
       onCreate={async (y, d) => {
@@ -4136,7 +4155,15 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
 
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14, alignItems: "center" }}>
         {ediciones.map(y => (
-          <button key={y} style={{ ...S.chip, ...(year === y ? chipOn : {}) }} onClick={() => { setSelYear(y); setAbierto(null); setMsg(null); }}>{y}</button>
+          <span key={y} style={{ display: "inline-flex", alignItems: "center" }}>
+            <button style={{ ...S.chip, ...(year === y ? chipOn : {}), ...(isAdmin ? { borderTopRightRadius: 0, borderBottomRightRadius: 0 } : {}) }}
+              onClick={() => { setSelYear(y); setAbierto(null); setMsg(null); }}>{y}</button>
+            {isAdmin && (
+              <button title={`Borrar la edición ${y}`} aria-label={`Borrar la edición ${y}`}
+                style={{ ...S.chip, borderLeft: "none", borderTopLeftRadius: 0, borderBottomLeftRadius: 0, padding: "6px 9px", color: "#b91c1c", fontWeight: 700, ...(year === y ? { backgroundColor: "#1a472a", borderColor: "#1a472a", color: "#fca5a5" } : {}) }}
+                onClick={() => borrarEdicion(y)}>✕</button>
+            )}
+          </span>
         ))}
         {isAdmin && <button style={{ ...S.chip, borderStyle: "dashed", color: "#1a472a", fontWeight: 600 }} onClick={() => setModo("nueva")}>＋ Nueva edición</button>}
       </div>
@@ -4170,6 +4197,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
               if (finalizada) guardar({ [`${year}/status`]: "abierta" }, "Edición reabierta").catch(() => {});
               else if (confirm(`¿Finalizar la Copa del Picado ${year}? ${lider ? `Campeón: ${lider.name} (${lider.net} pts).` : ""}`)) guardar({ [`${year}/status`]: "finalizada" }, "Edición finalizada").catch(() => {});
             }}>{finalizada ? "↩️ Reabrir" : "🏁 Finalizar"}</button>
+            {rows.length > 0 && <button style={{ ...S.btn, ...S.btnS, color: "#b91c1c" }} onClick={vaciarTarjetas}>🗑 Borrar tarjetas</button>}
             <label style={{ ...S.btn, ...S.btnS, display: "flex", alignItems: "center", gap: 6 }}>📅
               <input type="date" value={ed.date || ""} style={{ border: "none", fontSize: 13, background: "transparent" }}
                 onChange={e => e.target.value && guardar({ [`${year}/date`]: e.target.value }).catch(() => {})} />
@@ -4195,6 +4223,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
                 <th style={S.th}>HCP</th>
                 <th style={S.th}>Golpes</th>
                 <th style={{ ...S.th, color: "#1a472a" }}>{tabla === "net" ? "Neto" : "Gross"}</th>
+                {isAdmin && !finalizada && <th style={{ ...S.th, width: 30 }}></th>}
               </tr></thead>
               <tbody>
                 {lista.map(r => (
@@ -4213,9 +4242,16 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
                       <td style={S.td}>{r.hcp}</td>
                       <td style={S.td}>{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
                       <td style={{ ...S.td, fontWeight: 800, color: "#1a472a", fontSize: 15 }}>{tabla === "net" ? r.net : r.gross}</td>
+                      {isAdmin && !finalizada && (
+                        <td style={{ ...S.td, padding: "4px 2px" }}>
+                          <button title={`Eliminar tarjeta de ${r.name}`} aria-label={`Eliminar tarjeta de ${r.name}`}
+                            onClick={(e) => { e.stopPropagation(); borrarTarjeta(r); }}
+                            style={{ width: 28, height: 28, borderRadius: "50%", border: "1px solid #fecaca", backgroundColor: "#fff", color: "#b91c1c", fontSize: 13, fontWeight: 700, cursor: "pointer", lineHeight: 1 }}>✕</button>
+                        </td>
+                      )}
                     </tr>
                     {abierto === r.pid && (
-                      <tr><td colSpan={5} style={{ padding: "4px 0 12px" }}>
+                      <tr><td colSpan={isAdmin && !finalizada ? 6 : 5} style={{ padding: "4px 0 12px" }}>
                         <PicadoDetalle r={r} year={year} isAdmin={isAdmin} finalizada={finalizada} guardar={guardar}
                           onCorregir={() => {
                             const mismos = r.card ? rows.filter(x => x.card === r.card).map(x => x.pid) : [r.pid];
