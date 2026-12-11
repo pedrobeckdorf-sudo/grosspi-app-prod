@@ -1330,12 +1330,13 @@ function EstadoMiTarjeta({ yo, pendingIndex, rounds, puntos }) {
     return dt > -86400000 && dt < 10 * 86400000;
   });
   if (!enRevision.length && !cargadas.length) return null;
-  const pastilla = { borderRadius: 999, padding: "4px 11px", fontSize: 14.5, lineHeight: 1.35 };
+  const pastilla = { borderRadius: 13, padding: "4px 11px", fontSize: 14.5, lineHeight: 1.35 };
+  const corta = (d) => fechaLocal(String(d).slice(0, 10)).toLocaleDateString("es-CL", { day: "numeric", month: "short" });
   return (
     <div className="estado-tarjeta" style={{ display: "flex", flexWrap: "wrap", gap: 6, alignSelf: "center" }}>
       {enRevision.map(e => (
         <span key={e.id} role="status" style={{ ...pastilla, backgroundColor: "#f8f1dc", border: "1px solid #e4d5a6", color: "#4a3604" }}>
-          <b>En revisión:</b> {e.roundName}{e.date ? ` (${fechaLarga(e.date)})` : ""}
+          <b>En revisión:</b> {e.roundName}{e.date ? ` (${corta(e.date)})` : ""}
         </span>
       ))}
       {cargadas.map(r => (
@@ -1965,67 +1966,62 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
   const quedan = Math.max(0, rondasAnio(year).length - jugados);
   const finTemp = temporadaDe(year)?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
   const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
+  const datos = [
+    [cerrada ? "HCP" : "HCP próxima ronda", me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—", ""],
+    ["Tarjetas", jugados, jugados > n ? `(${n} cuentan)` : ""],
+    cerrada ? ["Promedio", me.avgNet ? me.avgNet.toFixed(1) : "—", ""] : ["Faltan", quedan, quedan === 1 ? "fecha" : "fechas"],
+  ];
   return (
-    <div style={{ ...S.card, borderTop: "4px solid #1a472a" }}>
+    <div style={{ ...S.card, borderTop: "4px solid #1a472a", paddingTop: 10, paddingBottom: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 10px" }}>
           <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f", lineHeight: 1.2 }}>{nombre}</div>
-          <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>Mi temporada {year}</div>
+          <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>Mi temporada {year}{cerrada ? " · cerrada" : ""}</div>
+          <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
         </div>
-        <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 44, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
+        <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
-        <div style={{ fontSize: 13, color: "#4b5563" }}>
-          {jugados ? <>de {conTarjetas} · <b style={{ color: "#1a472a" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
-        </div>
-        <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
-      </div>
-      {dif != null && dif >= 0 && <div style={{ fontSize: 12, color: "#374151", marginTop: 2 }}>{dif === 0 ? "Mismos puntos que el 3° lugar" : `A ${dif} ${dif === 1 ? "punto" : "puntos"} del 3° lugar`}</div>}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
-        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
-          <div style={S.kpiLbl}>HCP</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—"}</div>
-          <div style={{ fontSize: 12, color: "#4b5563" }}>{cerrada ? "al cierre" : "próxima ronda"}</div>
-        </div>
-        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
-          <div style={S.kpiLbl}>Tarjetas</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{jugados}</div>
-          <div style={{ fontSize: 12, color: "#4b5563" }}>{Math.min(jugados, n)} cuentan</div>
-        </div>
-        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
-          {cerrada ? <>
-            <div style={S.kpiLbl}>Promedio</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{me.avgNet ? me.avgNet.toFixed(1) : "—"}</div>
-            <div style={{ fontSize: 12, color: "#4b5563" }}>pts por tarjeta</div>
-          </> : <>
-            <div style={S.kpiLbl}>Faltan</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{quedan}</div>
-            <div style={{ fontSize: 12, color: "#4b5563" }}>fechas</div>
-          </>}
-        </div>
-      </div>
-      {entradas.length > 0 && (
-        <div style={{ marginTop: 12 }}>
-          <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 64 }}>
-            {entradas.map(([rn, v]) => {
-              const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
-              return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(6, (v / maxV) * 100)}%`, borderRadius: "4px 4px 0 0", backgroundColor: cuenta ? "#1a472a" : "#cbd5c9" }} />;
-            })}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "10px 32px" }}>
+        {/* Puesto y datos, en líneas */}
+        <div style={{ flex: "1 1 300px", minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 32, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
+            <div style={{ fontSize: 13, color: "#4b5563", flex: "1 1 180px", minWidth: 0 }}>
+              {jugados ? <>de {conTarjetas} · <b style={{ color: "#1a472a" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
+              {dif != null && dif >= 0 && <> · {dif === 0 ? "mismos puntos que el 3°" : `a ${dif} ${dif === 1 ? "punto" : "puntos"} del 3°`}</>}
+            </div>
           </div>
-          <div className="denso" style={{ display: "flex", gap: 4, fontSize: 12, color: "#374151", marginTop: 3 }}>
-            {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br />{v}</span>)}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 20px", marginTop: 4, fontSize: 15.5, color: "#4b5563" }}>
+            {datos.map(([l, v, nota]) => (
+              <span key={l} style={{ whiteSpace: "nowrap" }}>{l} <b style={{ color: "#1a472a", fontSize: 18 }}>{v}</b>{nota ? ` ${nota}` : ""}</span>
+            ))}
           </div>
-          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${rondaCorta(rn)} (${v})`).join(", ")}</div>}
         </div>
-      )}
+        {/* Puntos por ronda: barras bajas */}
+        {entradas.length > 0 && (
+          <div style={{ flex: "1 1 300px", minWidth: 0, maxWidth: 560 }}>
+            <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 36 }}>
+              {entradas.map(([rn, v]) => {
+                const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
+                return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(8, (v / maxV) * 100)}%`, borderRadius: "3px 3px 0 0", backgroundColor: cuenta ? "#1a472a" : "#cbd5c9" }} />;
+              })}
+            </div>
+            <div className="denso" style={{ display: "flex", gap: 4, fontSize: 12, color: "#374151", marginTop: 2, lineHeight: 1.25 }}>
+              {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br /><b>{v}</b></span>)}
+            </div>
+          </div>
+        )}
+      </div>
+      {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris, las tarjetas que hoy se descartan.</div>}
       {!cerrada && jugados > 0 && (
-        <div style={{ marginTop: 12, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f0f7f0", borderRadius: 10, padding: "10px 12px", lineHeight: 1.4 }}>
+        <div style={{ marginTop: 8, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f0f7f0", borderRadius: 10, padding: "8px 12px", lineHeight: 1.4 }}>
           {jugados >= n
             ? <><b>Para sumar puntos necesitas {Math.min(...me.best7Net) + 1} o más.</b> Esa tarjeta reemplazaría a la más baja de las {n} que hoy cuentan ({Math.min(...me.best7Net)}).</>
             : <><b>Todas tus tarjetas suman.</b> Te {n - jugados === 1 ? "falta 1" : `faltan ${n - jugados}`} para completar las {n} que cuentan.</>}
         </div>
       )}
-      {cerrada ? (
-        <div style={{ marginTop: 12, fontSize: 13, color: "#4b5563", textAlign: "center" }}>Temporada {year} cerrada.</div>
-      ) : (
-        <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "14px", fontSize: 17 }} onClick={() => nav("manual")}>
+      {!cerrada && (
+        <button style={{ ...S.btn, ...S.btnP, width: "100%", maxWidth: 360, marginTop: 10, padding: "12px", fontSize: 17 }} onClick={() => nav("manual")}>
           {isAdmin ? "＋ Cargar tarjeta" : "＋ Enviar mi tarjeta"}
         </button>
       )}
@@ -6902,7 +6898,6 @@ if (typeof document !== "undefined") {
   /* Campos de golpes al corregir una tarjeta: sin flechitas, para que el número quepa */
   .tarjeta-hoyos input::-webkit-outer-spin-button, .tarjeta-hoyos input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .tarjeta-hoyos input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
-  @media (min-width: 769px) { .estado-tarjeta { margin-left: auto; justify-content: flex-end; } }
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
 
