@@ -1587,16 +1587,19 @@ const conSigno = (n) => `${n > 0 ? "+" : ""}${n.toFixed(2)}`;
 function premiosResumen(d, year) {
   const n = mejoresAnio(year);
   const out = [];
-  d.podio.forEach((p, i) => out.push({ titulo: ["Campeón neto", "2° lugar neto", "3er lugar neto"][i], quien: p.name, detalle: `${p.totalNet} puntos (mejores ${n})` }));
-  if (d.gross) out.push({ titulo: "Mejor gross del año", quien: d.gross.name, detalle: `${d.gross.totalGross} puntos gross (mejores ${n})` });
-  if (d.mejorNeta) out.push({ titulo: "Mejor tarjeta neta", quien: listaNombres(d.mejorNeta.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), detalle: `${d.mejorNeta.valor} puntos` });
-  if (d.mejorGross) out.push({ titulo: "Mejor tarjeta gross", quien: listaNombres(d.mejorGross.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), detalle: `${d.mejorGross.valor} puntos gross` });
-  if (d.birdies) out.push({ titulo: "Más birdies", quien: listaNombres(d.birdies.quienes.map(p => p.name)), detalle: `${d.birdies.valor} en el año` });
-  if (d.pares) out.push({ titulo: "Más pares", quien: listaNombres(d.pares.quienes.map(p => p.name)), detalle: `${d.pares.valor} en el año` });
-  if (d.bajaHcp) out.push({ titulo: "Mayor baja de HCP", quien: listaNombres(d.bajaHcp.quienes.map(p => `${p.name} (${d.hcpIni(p)} → ${p.currentHcp})`)), detalle: `${d.bajaHcp.valor} ${d.bajaHcp.valor === 1 ? "golpe" : "golpes"} menos` });
-  if (d.asistencia) out.push({ titulo: "Más tarjetas jugadas", quien: listaNombres(d.asistencia.quienes.map(p => p.name)), detalle: `${d.asistencia.valor} tarjetas` });
-  if (d.hoyoDificil) out.push({ titulo: "Hoyo más difícil del grupo", quien: `Hoyo ${d.hoyoDificil.hoyo} (par ${d.hoyoDificil.par})`, detalle: `${conSigno(d.hoyoDificil.dif)} golpes sobre el par en promedio` });
-  if (d.hoyoFacil) out.push({ titulo: "Hoyo más fácil del grupo", quien: `Hoyo ${d.hoyoFacil.hoyo} (par ${d.hoyoFacil.par})`, detalle: `${conSigno(d.hoyoFacil.dif)} golpes sobre el par en promedio` });
+  // valor + unidad: el número grande de la tarjeta; detalle: la misma frase, para la imagen de compartir
+  const add = (grupo, titulo, quien, valor, unidad, corta) => out.push({ grupo, titulo, quien, valor: String(valor), unidad: corta || unidad, detalle: `${valor} ${unidad}` });
+  const nombres = (arr) => listaNombres(arr.map(p => p.name));
+  d.podio.forEach((p, i) => add("podio", ["Campeón neto", "2° lugar neto", "3er lugar neto"][i], p.name, p.totalNet, `puntos (mejores ${n})`, "puntos"));
+  if (d.gross) add("marcas", "Mejor gross del año", d.gross.name, d.gross.totalGross, `puntos gross (mejores ${n})`, "puntos gross");
+  if (d.mejorNeta) add("marcas", "Mejor tarjeta neta", listaNombres(d.mejorNeta.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), d.mejorNeta.valor, "puntos");
+  if (d.mejorGross) add("marcas", "Mejor tarjeta gross", listaNombres(d.mejorGross.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), d.mejorGross.valor, "puntos gross");
+  if (d.birdies) add("marcas", "Más birdies", nombres(d.birdies.quienes), d.birdies.valor, d.birdies.valor === 1 ? "birdie en el año" : "birdies en el año", d.birdies.valor === 1 ? "birdie" : "birdies");
+  if (d.pares) add("marcas", "Más pares", nombres(d.pares.quienes), d.pares.valor, "pares en el año", "pares");
+  if (d.bajaHcp) add("marcas", "Mayor baja de HCP", listaNombres(d.bajaHcp.quienes.map(p => `${p.name} (${d.hcpIni(p)} → ${p.currentHcp})`)), d.bajaHcp.valor, d.bajaHcp.valor === 1 ? "golpe menos" : "golpes menos");
+  if (d.asistencia) add("marcas", "Más tarjetas jugadas", nombres(d.asistencia.quienes), d.asistencia.valor, "tarjetas");
+  if (d.hoyoDificil) add("cancha", "Hoyo más difícil del grupo", `Hoyo ${d.hoyoDificil.hoyo} · par ${d.hoyoDificil.par}`, conSigno(d.hoyoDificil.dif), "golpes sobre el par en promedio", "sobre el par");
+  if (d.hoyoFacil) add("cancha", "Hoyo más fácil del grupo", `Hoyo ${d.hoyoFacil.hoyo} · par ${d.hoyoFacil.par}`, conSigno(d.hoyoFacil.dif), "golpes sobre el par en promedio", "sobre el par");
   return out;
 }
 
@@ -1712,37 +1715,69 @@ function ResumenTemporada({ rankings, rounds, players, year, hcpData }) {
     </div>
   );
   const dato = { fontSize: 15.5, color: "#374151" };
+  const etiqueta = { fontSize: 13, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.03em" };
   return (
     <div style={S.view}>
-      <div style={S.hdr}>
-        <h1 style={S.title}>Resumen {year}</h1>
-        <p style={S.sub}>{enCurso ? "Temporada en curso: así va hasta hoy. " : ""}{d.activos.length} jugadores · {(rounds || []).length} rondas · {d.tarjetas} tarjetas</p>
+      <div style={{ ...S.hdr, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={S.title}>Resumen {year}</h1>
+          <p style={S.sub}>{enCurso ? "Temporada en curso: así va hasta hoy. " : ""}{d.activos.length} jugadores · {(rounds || []).length} rondas · {d.tarjetas} tarjetas</p>
+        </div>
+        <button style={{ ...S.btn, ...S.btnS, display: "inline-flex", alignItems: "center", gap: 6, padding: "10px 14px" }}
+          onClick={() => compartirPremios(premios, year).catch(() => {})}><Icono n="compartir" size={20} /> Compartir</button>
       </div>
 
-      <div style={S.card}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <h2 style={{ ...S.cardTitle, margin: 0 }}>Premios y números</h2>
-          <button style={{ ...S.btn, ...S.btnS, display: "inline-flex", alignItems: "center", gap: 6, padding: "10px 14px" }}
-            onClick={() => compartirPremios(premios, year).catch(() => {})}><Icono n="compartir" size={20} /> Compartir</button>
-        </div>
-        {premios.map((pr, i) => (
-          <div key={pr.titulo} style={{ padding: "10px 0", borderTop: i ? "1px solid #e5e7eb" : "none" }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.03em" }}>{pr.titulo}</div>
-            <div style={{ fontSize: 18, fontWeight: 800, color: "#1a2e1a", lineHeight: 1.25 }}>{pr.quien}</div>
-            <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 600 }}>{pr.detalle}</div>
+      {/* Podio: el campeón en verde oscuro; 2° y 3° en blanco */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(230px,1fr))", gap: 12, marginBottom: 20 }}>
+        {d.podio.map((p, i) => (
+          <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 14, borderRadius: 14, padding: i === 0 ? "18px 18px" : "14px 18px",
+            backgroundColor: i === 0 ? "#1a2e1a" : "#fff", color: i === 0 ? "#fff" : "#1a2e1a", border: `1px solid ${i === 0 ? "#1a2e1a" : "#dfe5dc"}` }}>
+            <Medalla i={i} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ ...etiqueta, color: i === 0 ? "#c3d6c3" : "#4b5563" }}>{["Campeón neto", "2° lugar", "3er lugar"][i]}</div>
+              <div style={{ fontSize: i === 0 ? 22 : 19, fontWeight: 800, lineHeight: 1.2 }}>{p.name}</div>
+            </div>
+            <div style={{ textAlign: "right", flexShrink: 0 }}>
+              <div style={{ fontSize: i === 0 ? 36 : 30, fontWeight: 800, lineHeight: 1, color: i === 0 ? "#fff" : "#1a472a" }}>{p.totalNet}</div>
+              <div style={{ fontSize: 14.5, color: i === 0 ? "#c3d6c3" : "#4b5563", marginTop: 3 }}>puntos</div>
+            </div>
           </div>
         ))}
       </div>
 
+      {[["marcas", "Marcas del año"], ["cancha", "La cancha"]].map(([g, titulo]) => {
+        const items = premios.filter(pr => pr.grupo === g);
+        if (!items.length) return null;
+        return (
+          <div key={g} style={{ marginBottom: 20 }}>
+            <h2 style={{ ...S.cardTitle, margin: "0 2px 10px" }}>{titulo}</h2>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 12 }}>
+              {items.map(pr => (
+                <div key={pr.titulo} style={{ ...S.card, marginBottom: 0, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ ...etiqueta, color: "#4b5563", marginBottom: 2 }}>{pr.titulo}</div>
+                    <div style={{ fontSize: 18, fontWeight: 800, color: "#1a2e1a", lineHeight: 1.25 }}>{pr.quien}</div>
+                  </div>
+                  <div style={{ textAlign: "right", flexShrink: 0, maxWidth: 104 }}>
+                    <div style={{ fontSize: 30, fontWeight: 800, color: "#1a472a", lineHeight: 1 }}>{pr.valor}</div>
+                    <div style={{ fontSize: 14.5, color: "#4b5563", lineHeight: 1.2, marginTop: 3 }}>{pr.unidad}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+
       <div style={S.card}>
         <h2 style={{ ...S.cardTitle, margin: "0 0 2px" }}>Lámina por jugador</h2>
         <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 10 }}>Elige un jugador para ver su año y compartirlo como imagen.</div>
-        <select style={S.input} value={p ? p.id : ""} onChange={e => setSel(e.target.value || null)} aria-label="Jugador">
+        <select style={{ ...S.input, maxWidth: 460 }} value={p ? p.id : ""} onChange={e => setSel(e.target.value || null)} aria-label="Jugador">
           <option value="">Elegir jugador…</option>
           {[...d.activos].sort((a, b) => a.name.localeCompare(b.name, "es")).map(q => <option key={q.id} value={q.id}>{q.name}</option>)}
         </select>
         {p && L && (
-          <div style={{ marginTop: 14 }}>
+          <div style={{ marginTop: 14, maxWidth: 560 }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: "#0f1f0f" }}>{p.name}</div>
             <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
               <div style={{ fontSize: 40, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{L.pos}°</div>
