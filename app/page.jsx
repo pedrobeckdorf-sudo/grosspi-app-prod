@@ -1151,6 +1151,21 @@ function Medalla({ i }) {
   );
 }
 
+// Nombre abreviado que no se confunde entre jugadores con el mismo nombre de pila: "Sergio B.".
+// Si dos de la lista `otros` quedan iguales (Jorge Mandiola / Jorge Méndez), pasa a "J. Mandiola".
+function nombreBreve(name = "", otros = []) {
+  const corto = (n) => {
+    const p = String(n || "").trim().split(/\s+/);
+    return p.length > 1 ? `${p[0]} ${p[p.length - 1].charAt(0)}.` : (p[0] || "");
+  };
+  const partes = String(name).trim().split(/\s+/);
+  const base = corto(name);
+  if (partes.length > 1 && otros.filter(o => corto(o) === base).length > 1) {
+    return `${partes[0].charAt(0)}. ${partes[partes.length - 1]}`;
+  }
+  return base;
+}
+
 // ======== ÍCONOS ========
 // Un solo set de íconos de trazo para la navegación. Heredan el color del texto (currentColor).
 const ICONOS = {
@@ -1296,7 +1311,7 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
                   {!Object.keys(porRonda || {}).length && <span style={{ fontSize: 15.5, color: "#4b5563" }}>Sin tarjetas este año.</span>}
                 </div>
                 <button style={{ ...S.btn, ...S.btnS, width: "100%", marginTop: 10, fontSize: 16 }} onClick={() => nav("player-detail", { pid: p.id })}>
-                  Ver ficha de {p.name.split(" ")[0]}
+                  Ver ficha de {p.name}
                 </button>
               </div>
             )}
@@ -1364,9 +1379,12 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
   const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
   return (
     <div style={{ ...S.card, borderTop: "4px solid #1a472a" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-        <div style={{ fontSize: 13, color: "#374151", fontWeight: 700 }}>Mi temporada {year}</div>
-        <button style={{ ...S.link, fontSize: 13, padding: "4px 0", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>{nombre.split(" ")[0]} · cambiar</button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f", lineHeight: 1.2 }}>{nombre}</div>
+          <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>Mi temporada {year}</div>
+        </div>
+        <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 44, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
         <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
@@ -2725,7 +2743,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
                 {compared.map(c=>(
                   <div key={c.id} style={{display:"flex",alignItems:"center",gap:5,fontSize:12}}>
                     <div style={{width:12,height:3,borderRadius:2,backgroundColor:c.color}}/>
-                    <span style={{color:c.color,fontWeight:600}}>{c.name.split(" ")[0]}</span>
+                    <span style={{color:c.color,fontWeight:600}}>{nombreBreve(c.name, compared.map(x => x.name))}</span>
                   </div>
                 ))}
               </div>
@@ -2741,7 +2759,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
                 {compared.map(c=>(
                   <div key={c.id} style={{display:"flex",alignItems:"center",gap:5,fontSize:12}}>
                     <div style={{width:12,height:3,borderRadius:2,backgroundColor:c.color}}/>
-                    <span style={{color:c.color,fontWeight:600}}>{c.name.split(" ")[0]}: {c.hcpHistory[c.hcpHistory.length-1]?.hcp ?? c.handicap}</span>
+                    <span style={{color:c.color,fontWeight:600}}>{nombreBreve(c.name, compared.map(x => x.name))}: {c.hcpHistory[c.hcpHistory.length-1]?.hcp ?? c.handicap}</span>
                   </div>
                 ))}
               </div>
@@ -2752,18 +2770,18 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
           {/* Stats table */}
           <div style={S.card}>
             <h2 style={S.cardTitle}>Estadísticas</h2>
-            <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+            <div style={S.tblWrap}><table style={S.tbl} className="tabla-ronda"><thead><tr>
               <th style={{...S.th,textAlign:"left"}}>Métrica</th>
-              {compared.map(c=><th key={c.id} style={{...S.th,color:c.color}}>{c.name.split(" ")[0]}</th>)}
+              {compared.map(c=><th key={c.id} style={{...S.th,color:c.color,whiteSpace:"normal",textTransform:"none",letterSpacing:0}}>{nombreBreve(c.name, compared.map(x => x.name))}</th>)}
             </tr></thead><tbody>
               {[
-                {l:"HCP Actual★",f:c=>c.currentHcp??c.handicap},
+                {l:"HCP actual",f:c=>c.currentHcp??c.handicap},
                 {l:"Tarjetas",f:c=>c.tarjetas},
                 {l:"Pts Ranking",f:c=>c.totalNet},
                 {l:"Prom Neto",f:c=>c.avgNet?.toFixed(1)},
                 {l:"Prom Gross",f:c=>c.avgGross?.toFixed(1)},
               ].map(row=>(
-                <tr key={row.l} style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:600}}>{row.l}</td>{compared.map(c=><td key={c.id} style={S.td}>{row.f(c)}</td>)}</tr>
+                <tr key={row.l} style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:600,whiteSpace:"normal"}}>{row.l}</td>{compared.map(c=><td key={c.id} style={S.td}>{row.f(c)}</td>)}</tr>
               ))}
             </tbody></table></div>
           </div>
@@ -2773,7 +2791,7 @@ function Compare({rankings, cmpIds, setCmpIds, rounds, allRounds, players, hcp20
             <h2 style={S.cardTitle}>Promedio por Hoyo</h2>
             <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
               <th style={S.thS}>Hoyo</th><th style={S.thS}>Par</th>
-              {compared.map(c=><th key={c.id} style={{...S.thS,color:c.color}}>{c.name.split(" ")[0]}</th>)}
+              {compared.map(c=><th key={c.id} style={{...S.thS,color:c.color,whiteSpace:"normal"}}>{nombreBreve(c.name, compared.map(x => x.name))}</th>)}
             </tr></thead><tbody>
               {Array.from({length:18},(_,i)=>(
                 <tr key={i} style={S.tr}>
