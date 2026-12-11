@@ -360,7 +360,7 @@ async function fbRebuildPhotoIndex() {
     const photos = normalizePhotos(node);
     if (!photos.length) return;
     index[rid] = {};
-    photos.forEach(ph => { index[rid][ph.player] = approxBytes(ph.src); n++; });
+    photos.forEach(ph => { index[rid][ph.key] = approxBytes(ph.src); n++; });
   });
   await fbSet(DB.photoIndex, Object.keys(index).length ? index : null);
   return n;
@@ -3451,6 +3451,63 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
 
 // ======== SETTINGS ========
 // ======== PANEL DE LIMPIEZA DE FOTOS POR AÑO ========
+// ======== COMPRESIÓN DE FOTOS ANTIGUAS ========
+// Las tarjetas se guardaron a 1200px / JPEG 0.75 (~120-150KB). Para archivo basta 1000px / 0.6
+// (~45-70KB, legible). Sólo se reescribe si ahorra al menos 20%, y se saltan las fotos ya livianas
+// para no recomprimir dos veces la misma imagen.
+const FOTO_LIVIANA = { maxDim: 1000, quality: 0.6, minBytes: 75000, minAhorro: 0.2 };
+
+function recompressDataUrl(dataUrl, maxDim, quality) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = () => reject(new Error("foto ilegible"));
+    img.src = dataUrl;
+  });
+}
+
+// Analiza una ronda y devuelve los updates (sin escribir). El índice de la ronda se rehace completo.
+async function analizarFotosRonda(rid, opts = FOTO_LIVIANA) {
+  const node = await fbGet(`${DB.roundPhotos}/${rid}`, null);
+  const out = { fotos: 0, antes: 0, despues: 0, cambiadas: 0, muestra: null, updates: {} };
+  if (!node) return out;
+  const entries = Array.isArray(node) ? node.map((v, i) => [String(i), v]) : Object.entries(node);
+  const index = {};
+  for (const [k, v] of entries) {
+    if (!v) continue;
+    const src = typeof v === "string" ? v : v.src;
+    if (!src || !src.startsWith("data:image")) continue;
+    out.fotos++;
+    const b0 = approxBytes(src);
+    out.antes += b0;
+    let b = b0;
+    if (b0 >= opts.minBytes) {
+      try {
+        const nuevo = await recompressDataUrl(src, opts.maxDim, opts.quality);
+        const b1 = approxBytes(nuevo);
+        if (b1 <= b0 * (1 - opts.minAhorro)) {
+          b = b1; out.cambiadas++;
+          out.updates[`${DB.roundPhotos}/${rid}/${k}${typeof v === "string" ? "" : "/src"}`] = nuevo;
+          if (!out.muestra) out.muestra = { antes: src, despues: nuevo, b0, b1 };
+        }
+      } catch { /* foto dañada: se deja como está */ }
+    }
+    out.despues += b;
+    index[k] = b;
+  }
+  if (out.cambiadas) out.updates[`${DB.photoIndex}/${rid}`] = index;
+  return out;
+}
+
 function PhotoCleanup({ rounds, photoIndex }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -3493,6 +3550,48 @@ function PhotoCleanup({ rounds, photoIndex }) {
     } finally { setBusy(false); }
   };
 
+  // ---- Compresión por año: 1) analizar (muestra antes/después)  2) aplicar ----
+  const [comp, setComp] = useState(null); // {year, fase, prog, total, fotos, antes, despues, cambiadas, muestra, porRonda}
+  const analizar = async (g) => {
+    setMsg(null); setBusy(true);
+    const base = { year: g.year, fase: "analizando", prog: 0, total: g.roundIds.length, fotos: 0, antes: 0, despues: 0, cambiadas: 0, muestra: null, porRonda: {} };
+    setComp(base);
+    const acc = { ...base };
+    try {
+      for (const rid of g.roundIds) {
+        const r = await analizarFotosRonda(rid);
+        acc.fotos += r.fotos; acc.antes += r.antes; acc.despues += r.despues; acc.cambiadas += r.cambiadas;
+        if (!acc.muestra && r.muestra) acc.muestra = r.muestra;
+        if (r.cambiadas) acc.porRonda[rid] = r.updates;
+        acc.prog++;
+        setComp({ ...acc });
+      }
+      setComp({ ...acc, fase: "listo" });
+    } catch (e) {
+      setComp(null); setMsg("❌ Error al analizar: " + e.message);
+    } finally { setBusy(false); }
+  };
+  const aplicar = async () => {
+    if (!comp) return;
+    const label = comp.year === "Sin ronda" ? "rondas eliminadas" : comp.year;
+    if (!confirm(`¿Comprimir ${comp.cambiadas} fotos de ${label}? Pasan de ≈${mb(comp.antes)} MB a ≈${mb(comp.despues)} MB.\n\nLos scores no se tocan. Las fotos quedan en versión liviana y no se puede volver a la original.`)) return;
+    setBusy(true);
+    const rids = Object.keys(comp.porRonda);
+    let hechas = 0;
+    try {
+      for (const rid of rids) {
+        setComp(c => ({ ...c, fase: "aplicando", prog: hechas, total: rids.length }));
+        await fbUpdateStrict(comp.porRonda[rid], 30000);
+        hechas++;
+      }
+      setMsg(`✅ ${comp.cambiadas} fotos de ${label} comprimidas: ≈${mb(comp.antes)} MB → ≈${mb(comp.despues)} MB`);
+      setComp(null);
+    } catch (e) {
+      setMsg(`❌ Se comprimieron ${hechas} de ${rids.length} rondas y luego falló: ${e.message}. Puedes volver a comprimir ese año; lo ya comprimido se salta.`);
+      setComp(null);
+    } finally { setBusy(false); }
+  };
+
   const rebuild = async () => {
     setBusy(true); setMsg(null);
     try {
@@ -3512,8 +3611,8 @@ function PhotoCleanup({ rounds, photoIndex }) {
         </button>
       </div>
       <p style={{fontSize:12,color:"#6b7280",marginBottom:12}}>
-        Las fotos de años cerrados ya no son necesarias y son lo que más pesa en la base de datos.
-        Borrarlas <b>no afecta los scores ni el ranking</b>.
+        Las fotos son lo que más pesa en la base de datos. <b>Comprimir</b> deja cada tarjeta en una versión liviana
+        (entre la mitad y un tercio del peso) que se sigue leyendo bien; <b>Borrar</b> las elimina. Ninguna de las dos afecta los scores ni el ranking.
         {totalBytes > 0 && <> Total actual: <b>≈{mb(totalBytes)} MB</b>.</>}
       </p>
 
@@ -3545,7 +3644,12 @@ function PhotoCleanup({ rounds, photoIndex }) {
                 <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{g.roundIds.length}</td>
                 <td style={{...S.td,fontSize:12,color:"#6b7280"}}>{g.photos}</td>
                 <td style={{...S.td,fontSize:12,fontWeight:600,color:"#374151"}}>≈{mb(g.bytes)} MB</td>
-                <td style={S.td}>
+                <td style={{...S.td,display:"flex",gap:6,justifyContent:"flex-end"}}>
+                  <button onClick={() => analizar(g)} disabled={busy}
+                    style={{padding:"6px 12px",borderRadius:6,fontSize:12,fontWeight:600,cursor: busy ? "wait" : "pointer",
+                      border:"1px solid #86efac",backgroundColor:"#f0fdf4",color:"#166534"}}>
+                    🗜️ Comprimir
+                  </button>
                   <button
                     onClick={() => purgeYear(g)}
                     disabled={busy}
@@ -3560,6 +3664,42 @@ function PhotoCleanup({ rounds, photoIndex }) {
             );
           })}
         </tbody></table></div>
+      )}
+
+      {comp && (
+        <div style={{marginTop:14,padding:14,borderRadius:10,border:"1px solid #86efac",backgroundColor:"#f7fdf9"}}>
+          <div style={{fontWeight:700,fontSize:13,marginBottom:6}}>
+            🗜️ Comprimir fotos {comp.year}{" "}
+            <span style={{fontWeight:500,color:"#6b7280"}}>
+              {comp.fase === "analizando" ? `· analizando ronda ${comp.prog} de ${comp.total}…`
+                : comp.fase === "aplicando" ? `· guardando ronda ${comp.prog + 1} de ${comp.total}…` : ""}
+            </span>
+          </div>
+          <div style={{fontSize:13,color:"#374151",marginBottom:10}}>
+            {comp.fotos} fotos · ≈{mb(comp.antes)} MB → <b>≈{mb(comp.despues)} MB</b>
+            {comp.antes > 0 && <> (−{Math.round((1 - comp.despues / comp.antes) * 100)}%)</>}
+            {comp.fase !== "analizando" && comp.fotos - comp.cambiadas > 0 && <span style={{color:"#6b7280"}}> · {comp.fotos - comp.cambiadas} ya estaban livianas</span>}
+          </div>
+          {comp.muestra && (
+            <>
+              <div style={{fontSize:12,color:"#6b7280",marginBottom:6}}>Revisa que la versión liviana se lea bien antes de aplicar:</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:12}}>
+                {[["Original", comp.muestra.antes, comp.muestra.b0], ["Liviana", comp.muestra.despues, comp.muestra.b1]].map(([l, src, b]) => (
+                  <a key={l} href={src} target="_blank" rel="noreferrer" style={{textDecoration:"none",color:"#374151"}}>
+                    <img src={src} alt={l} style={{width:"100%",borderRadius:6,border:"1px solid #e5e7eb",backgroundColor:"#111"}} />
+                    <div style={{fontSize:11,textAlign:"center",marginTop:2}}>{l} · {Math.round(b / 1024)} KB</div>
+                  </a>
+                ))}
+              </div>
+            </>
+          )}
+          <div style={{display:"flex",gap:8}}>
+            <button style={{...S.btn,...S.btnS}} disabled={comp.fase === "aplicando"} onClick={() => setComp(null)}>Cancelar</button>
+            {comp.fase === "listo" && (comp.cambiadas > 0
+              ? <button style={{...S.btn,...S.btnP,flex:1}} disabled={busy} onClick={aplicar}>Aplicar a {comp.cambiadas} fotos</button>
+              : <span style={{fontSize:12,color:"#6b7280",alignSelf:"center"}}>No hay nada que comprimir en este año.</span>)}
+          </div>
+        </div>
       )}
     </div>
   );
