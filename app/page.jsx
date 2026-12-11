@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
 const LOGO_SRC = "/logo.jpg";
 
@@ -36,6 +36,28 @@ const HCP_2026_DEFAULT = {
   "p22": {gp2025:9,fed:9,inicial:9},   "p23": {gp2025:10,fed:10,inicial:10}
 };
 
+// ======== TEMPORADAS ========
+// Cada año se configura en grosspi/temporadas/{año}: fechas, rondas, mejores N, HCP iniciales,
+// reglamento. 2025 vive en data2025.json y 2026 en grosspi/hcp2026 + constantes; ambos quedan como están.
+// Caché a nivel de módulo (como ROUNDS_2025) para que las funciones de cálculo la lean sin props.
+let TEMPORADAS_CACHE = {};
+function temporadaDe(y) { return TEMPORADAS_CACHE?.[y] || null; }
+function mejoresAnio(y) { const n = Number(temporadaDe(y)?.mejores); return n > 0 ? n : 7; }
+function rondasAnio(y) {
+  const r = temporadaDe(y)?.rondas;
+  return Array.isArray(r) && r.filter(Boolean).length ? r.filter(Boolean) : ROUND_NAMES;
+}
+function anioDeFecha(d) { const n = Number(String(d || "").slice(0, 4)); return n > 1900 ? n : null; }
+
+// Objeto HCP del año elegido con el HCP de TODAS las temporadas colgado (no enumerable, así
+// no se cuela en spreads ni en Object.entries). calcDynamicHcp lo usa para que cada temporada
+// parta de su propio HCP inicial y no encadene rondas de años distintos.
+function conTemporadas(base, porAnio) {
+  const o = { ...(base || {}) };
+  Object.defineProperty(o, "__porAnio", { value: porAnio, enumerable: false });
+  return o;
+}
+
 // Dynamic HCP calculation per Art. 15
 // HCP from gross points: 36 - grossPts
 // T1: Inicial, T2: avg(Inicial, T1) cap +2, T3: avg(Inicial,T1,T2)
@@ -57,7 +79,6 @@ function calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
 }
 
 function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
-  const h0 = hcpData[playerId]?.inicial ?? 20;
 
   // Get the effective played date for a round for a specific player
   // Uses scores_log[playerId].playedAt if available, falls back to round.date
@@ -75,6 +96,16 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
     const tr = allRounds.find(r => r.id === targetRoundId);
     targetDate = tr ? getPlayedDate(tr) : null;
   }
+
+  // Con temporadas: sólo cuentan las rondas del año de la ronda objetivo, y el HCP inicial de ese año
+  if (hcpData && hcpData.__porAnio) {
+    const y = anioDeFecha(targetDate);
+    if (y) {
+      hcpData = hcpData.__porAnio[y] || {};
+      allRounds = allRounds.filter(r => anioDeFecha(r.date) === y);
+    }
+  }
+  const h0 = hcpData?.[playerId]?.inicial ?? 20;
 
   // Build player's personal sequence sorted by their individual played date
   const playerRounds = allRounds
@@ -130,12 +161,12 @@ function bestLabels(byMonth, n = 7) {
   return new Set(entries.sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k));
 }
 
-function rankingScore(netVals) {
+function rankingScore(netVals, n = 7) {
   const sorted = [...netVals].sort((a,b) => b-a);
-  if (netVals.length < 7) {
+  if (netVals.length < n) {
     return { total: netVals.reduce((s,v)=>s+v,0), best7: sorted, usedAll: true };
   }
-  const best7 = sorted.slice(0,7);
+  const best7 = sorted.slice(0,n);
   return { total: best7.reduce((s,v)=>s+v,0), best7, usedAll: false };
 }
 
@@ -284,7 +315,33 @@ function lsSet(key, val) {
 }
 
 // DB paths
-const DB = { players: "grosspi/players", rounds: "grosspi/rounds", hcp2026: "grosspi/hcp2026", pending: "grosspi/pending", roundPhotos: "grosspi/roundPhotos", photoIndex: "grosspi/photoIndex", adminPin: "grosspi/adminPin", picado: "grosspi/picado" };
+// Modo prueba (por teléfono): lee y escribe en grosspi_prueba/ en vez de grosspi/, para probar
+// cambios sin tocar los datos reales. Se activa/desactiva desde Config.
+const MODO_PRUEBA_KEY = "grosspi:modoPrueba";
+const MODO_PRUEBA = (() => { try { return typeof window !== "undefined" && localStorage.getItem(MODO_PRUEBA_KEY) === "1"; } catch { return false; } })();
+const ROOT = MODO_PRUEBA ? "grosspi_prueba" : "grosspi";
+const DB = { players: `${ROOT}/players`, rounds: `${ROOT}/rounds`, hcp2026: `${ROOT}/hcp2026`, pending: `${ROOT}/pending`, roundPhotos: `${ROOT}/roundPhotos`, photoIndex: `${ROOT}/photoIndex`, adminPin: `${ROOT}/adminPin`, picado: `${ROOT}/picado`, temporadas: `${ROOT}/temporadas` };
+
+// Copia los datos reales (sin fotos ni solicitudes) a la zona de prueba y activa el modo en este teléfono
+async function activarModoPrueba() {
+  const claves = ["players", "rounds", "hcp2026", "picado", "temporadas", "adminPin"];
+  const updates = {};
+  for (const k of claves) {
+    const v = await fbGet(`grosspi/${k}`, null);
+    if (k === "rounds" && !v) throw new Error("no se pudieron leer las rondas reales");
+    updates[`grosspi_prueba/${k}`] = v;
+  }
+  updates["grosspi_prueba/pending"] = null;
+  updates["grosspi_prueba/roundPhotos"] = null;
+  updates["grosspi_prueba/photoIndex"] = null;
+  await fbUpdateStrict(updates, 30000);
+  localStorage.setItem(MODO_PRUEBA_KEY, "1");
+  window.location.reload();
+}
+function salirModoPrueba() {
+  try { localStorage.removeItem(MODO_PRUEBA_KEY); } catch {}
+  window.location.reload();
+}
 
 const EMPTY_OBJ = {};
 const EMPTY_ARR = [];
@@ -370,13 +427,15 @@ const LS = { role: "grosspi:role" };
 const ADMIN_PIN_DEFAULT = "Sbv1240";
 
 // ======== LOGIN SCREEN ========
-function LoginScreen({ onLogin, adminPin }) {
+function LoginScreen({ onLogin }) {
   const [mode, setMode] = useState(null); // null | "admin"
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
 
-  const handleAdmin = () => {
-    if (pin === (adminPin || ADMIN_PIN_DEFAULT)) {
+  // El PIN se consulta recién al ingresar: antes la app lo descargaba en todos los teléfonos al abrir
+  const handleAdmin = async () => {
+    const real = await fbGet(DB.adminPin, null);
+    if (pin === (typeof real === "string" && real ? real : ADMIN_PIN_DEFAULT)) {
       onLogin("admin");
     } else {
       setError("PIN incorrecto");
@@ -447,7 +506,7 @@ function roundYear(r) {
 }
 
 // Compute rankings dynamically from round data (for 2026+)
-function computeRankingsFromRounds(players, yearRounds, yearNum, hcpData) {
+function computeRankingsFromRounds(players, yearRounds, yearNum, hcpData, mejores = mejoresAnio(yearNum)) {
   return players.map(p => {
     const netByMonth = {};
     const grossByMonth = {};
@@ -487,8 +546,8 @@ function computeRankingsFromRounds(players, yearRounds, yearNum, hcpData) {
       tarjetas++;
     });
 
-    const { total: totalNet7, best7: best7Net } = rankingScore(netVals);
-    const { total: totalGross7, best7: best7Gross } = rankingScore(grossVals);
+    const { total: totalNet7, best7: best7Net } = rankingScore(netVals, mejores);
+    const { total: totalGross7, best7: best7Gross } = rankingScore(grossVals, mejores);
     // Sort hcpHistory by individual played date so Adicional appears in correct position
     hcpHistory.sort((a, b) => new Date(a.roundDate) - new Date(b.roundDate));
 
@@ -501,8 +560,8 @@ function computeRankingsFromRounds(players, yearRounds, yearNum, hcpData) {
       tarjetas,
       best7Net,
       best7Gross,
-      best7NetLabels: bestLabels(netByMonth),
-      best7GrossLabels: bestLabels(grossByMonth),
+      best7NetLabels: bestLabels(netByMonth, mejores),
+      best7GrossLabels: bestLabels(grossByMonth, mejores),
       avgNet: best7Net.length > 0 ? totalNet7 / best7Net.length : 0,
       avgGross: best7Gross.length > 0 ? totalGross7 / best7Gross.length : 0,
       netByMonth,
@@ -531,6 +590,10 @@ export default function App() {
   const [year, setYear] = useState(2026);
   const [role, setRole] = useState(null); // null = not logged in, "player" | "admin"
   const [picado, setPicado] = useState({}); // { [año]: edición Copa del Picado }
+  const [temporadas, setTemporadas] = useState({}); // { [año]: configuración de la temporada }
+  const [tempLoaded, setTempLoaded] = useState(false);
+  const roundsRef = useRef([]);
+  const yearInit = useRef(false);
 
   const isAdmin = role === "admin";
 
@@ -550,7 +613,7 @@ export default function App() {
     if (savedRole) setRole(savedRole);
 
     // Subscribe to Firebase realtime updates
-    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPin, unsubPicado;
+    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp;
     let firstPlayers = true, firstRounds = true, firstHcp = true;
 
     (async () => {
@@ -574,7 +637,7 @@ export default function App() {
         if (firstPlayers) firstPlayers = false;
       });
       unsubRounds = await fbSubscribe(DB.rounds, (val) => {
-        if (val) setRounds(val);
+        if (val) { setRounds(val); roundsRef.current = val; }
         // Mostrar la UI apenas responde Firebase (antes había un delay fijo de 800ms)
         if (firstRounds) { firstRounds = false; setLoaded(true); }
       });
@@ -602,14 +665,16 @@ export default function App() {
       // Sólo el índice de fotos (ids + peso). Las imágenes se piden por ronda al abrirla.
       unsubIndex = await fbSubscribe(DB.photoIndex, (val) => setPhotoIndex(val || {}));
       unsubPicado = await fbSubscribe(DB.picado, (val) => setPicado(val && typeof val === "object" ? val : {}));
-      unsubPin = await fbSubscribe(DB.adminPin, (val) => {
-        // Si Firebase tiene un PIN guardado, usarlo; si no, seguir con el default
-        if (val && typeof val === "string") setAdminPin(val);
+      unsubTemp = await fbSubscribe(DB.temporadas, (val) => {
+        const v = val && typeof val === "object" ? val : {};
+        TEMPORADAS_CACHE = v;
+        setTemporadas(v);
+        setTempLoaded(true);
       });
     })();
 
     // Red de seguridad: si Firebase no responde, mostrar la UI igual
-    const failsafe = setTimeout(() => setLoaded(true), 2500);
+    const failsafe = setTimeout(() => { setLoaded(true); setTempLoaded(true); }, 2500);
 
     // Histórico 2025 fuera del bundle — se usa como fallback si Firebase no responde
     loadHistoric2025().then(() => {
@@ -623,10 +688,25 @@ export default function App() {
       if (unsubRounds) unsubRounds();
       if (unsubHcp) unsubHcp();
       if (unsubIndex) unsubIndex();
-      if (unsubPin) unsubPin();
+      if (unsubTemp) unsubTemp();
       if (unsubPicado) unsubPicado();
     };
   }, []);
+
+  // PIN: sólo lo necesita el admin (Config → cambiar contraseña)
+  useEffect(() => {
+    if (!isAdmin) return;
+    fbGet(DB.adminPin, null).then(v => { if (v && typeof v === "string") setAdminPin(v); });
+  }, [isAdmin]);
+
+  // Año por defecto: el más reciente con rondas o temporada, sin pasar del año en curso
+  useEffect(() => {
+    if (!loaded || !tempLoaded || yearInit.current) return;
+    yearInit.current = true;
+    const hoy = new Date().getFullYear();
+    const conDatos = [...new Set([...rounds.map(roundYear), ...Object.keys(temporadas).map(Number)])].filter(y => y && y <= hoy);
+    if (conDatos.length) setYear(Math.max(...conDatos));
+  }, [loaded, tempLoaded, rounds, temporadas]);
 
   // Solicitudes pendientes: sólo las necesita el admin (traen fotos en base64)
   useEffect(() => {
@@ -645,11 +725,27 @@ export default function App() {
   }, [isAdmin]);
 
   const savePlayers = useCallback(async (p) => { setPlayers(p); await fbSet(DB.players, p); }, []);
+  // Guarda sólo las rondas que cambiaron (antes se reescribía la lista completa en cada guardado,
+  // y dos guardados casi simultáneos podían pisarse). Si la lista se acorta, se reescribe entera.
   const saveRounds = useCallback(async (r) => {
+    const prev = roundsRef.current;
     setRounds(r);
-    // Strip photos before writing — stored separately in roundPhotos
-    const forDB = r.map(({ photos, ...rest }) => rest);
-    await fbSet(DB.rounds, forDB);
+    roundsRef.current = r;
+    const sinFotos = ({ photos, ...rest }) => rest;
+    const forDB = r.map(sinFotos);
+    if (!Array.isArray(prev) || !prev.length || forDB.length < prev.length) {
+      await fbSet(DB.rounds, forDB);
+      return;
+    }
+    const updates = {};
+    forDB.forEach((rd, i) => {
+      if (!prev[i] || JSON.stringify(sinFotos(prev[i])) !== JSON.stringify(rd)) updates[`${DB.rounds}/${i}`] = rd;
+    });
+    if (Object.keys(updates).length) await fbMultiSet(updates);
+  }, []);
+  const saveTemporada = useCallback(async (y, data) => {
+    setTemporadas(prev => { const next = { ...prev, [y]: data }; TEMPORADAS_CACHE = next; return next; });
+    await fbUpdateStrict({ [`${DB.temporadas}/${y}`]: data });
   }, []);
   const saveHcp2026 = useCallback(async (h) => { setHcp2026(h); await fbSet(DB.hcp2026, h); }, []);
   // Copa del Picado: updates relativos a grosspi/picado, p.ej. { "2026/scores/p01": {...} }.
@@ -694,8 +790,20 @@ export default function App() {
   const availableYears = useMemo(() => {
     const yrs = new Set(rounds.map(roundYear));
     yrs.add(2025); yrs.add(2026);
+    Object.keys(temporadas || {}).forEach(y => { if (Number(y) > 2000) yrs.add(Number(y)); });
     return [...yrs].sort();
-  }, [rounds]);
+  }, [rounds, temporadas]);
+
+  // HCP iniciales por temporada: 2026 en grosspi/hcp2026; 2027+ en temporadas/{año}/hcp
+  const hcpPorAnio = useMemo(() => {
+    const m = { 2026: hcp2026 };
+    Object.entries(temporadas || {}).forEach(([y, t]) => { if (Number(y) >= 2027 && t?.hcp) m[Number(y)] = t.hcp; });
+    return m;
+  }, [hcp2026, temporadas]);
+  const hcpYear = useMemo(
+    () => conTemporadas(year >= 2027 ? (hcpPorAnio[year] || {}) : hcp2026, hcpPorAnio),
+    [year, hcpPorAnio, hcp2026]
+  );
 
   // Filter rounds by selected year — sorted by date so HCP calc respects chronological order
   const yearRounds = useMemo(() => 
@@ -744,8 +852,43 @@ export default function App() {
       }).sort(tiebreaker);
     }
     // For 2026+: compute from round data
-    return computeRankingsFromRounds(players, yearRounds, year, hcp2026);
-  }, [players, annual2025, year, yearRounds, hcp2026]);
+    return computeRankingsFromRounds(players, yearRounds, year, hcpYear);
+  }, [players, annual2025, year, yearRounds, hcpYear, temporadas]);
+
+  // Palmarés: campeón Grosspi (mejores N) y campeón del Picado de cada año terminado
+  const palmares = useMemo(() => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const anioActual = new Date().getFullYear();
+    return availableYears.filter(y => {
+      const fin = temporadas[y]?.fin || (y === 2026 ? "2026-12-07" : `${y}-12-31`);
+      return y < anioActual || hoy > fin;
+    }).sort((a, b) => b - a).map(y => {
+      let rk;
+      if (y === 2025) {
+        if (!histLoaded) return null;
+        rk = players.map(p => {
+          const a = ANNUAL_2025[p.id];
+          const { total, best7 } = rankingScore(a?.netPts ? Object.values(a.netPts) : []);
+          return { ...p, totalNet: total, best7Net: best7, tarjetas: a?.numTarjetas || 0 };
+        }).sort(tiebreaker);
+      } else {
+        const yr = rounds.filter(r => roundYear(r) === y).sort((a, b) => new Date(a.date) - new Date(b.date));
+        if (!yr.length) return null;
+        rk = computeRankingsFromRounds(players, yr, y, conTemporadas(y >= 2027 ? (hcpPorAnio[y] || {}) : hcp2026, hcpPorAnio));
+      }
+      const g = rk.find(p => p.tarjetas > 0);
+      let pic = null;
+      const ed = picado?.[y];
+      if (ed?.status === "finalizada" && ed.scores) {
+        const top3 = rk.filter(p => p.tarjetas > 0).slice(0, PICADO_TOP_EXCLUIDOS).map(p => p.id);
+        const filas = Object.entries(ed.scores).filter(([, e]) => e && Array.isArray(e.holes)).map(([pid, e]) => ({
+          pid, name: players.find(p => p.id === pid)?.name || pid, excluido: top3.includes(pid), ...picadoResult(e.holes, e.hcp) }));
+        const c = picadoTabla(filas, "net").find(r => r.pos === 1);
+        if (c) pic = { name: c.name, pts: c.net };
+      }
+      return { y, grosspi: g ? { name: g.name, pts: g.totalNet } : null, picado: pic };
+    }).filter(Boolean);
+  }, [availableYears, temporadas, histLoaded, players, rounds, hcpPorAnio, hcp2026, picado]);
 
   if (!loaded) return (
     <div style={S.loadScreen}>
@@ -754,10 +897,11 @@ export default function App() {
     </div>
   );
 
-  if (!role) return <LoginScreen onLogin={handleLogin} adminPin={adminPin} />;
+  if (!role) return <LoginScreen onLogin={handleLogin} />;
 
   const navItems = [
-    {id:"dashboard",icon:"🏆",label:"Dashboard"},
+    {id:"dashboard",icon:"⌂",label:"Inicio"},
+    {id:"ranking",icon:"🏆",label:"Ranking"},
     {id:"rounds",icon:"📅",label:"Rondas"},
     {id:"players",icon:"👥",label:"Jugadores"},
     {id:"stats",icon:"📊",label:"Estadísticas"},
@@ -770,7 +914,37 @@ export default function App() {
 
   return (
     <div style={S.app}>
-      {/* Mobile hamburger — always visible on mobile */}
+      {/* Celular: barra superior con el año, barra inferior y botón de tarjeta */}
+      <div className="grosspi-topbar" style={{position:"fixed",top:0,left:0,right:0,height:54,zIndex:940,backgroundColor:"#1a2e1a",color:"#fff",alignItems:"center",gap:10,padding:"0 12px"}}>
+        <img src={LOGO_SRC} alt="" style={{width:32,height:32,borderRadius:7,objectFit:"cover"}} />
+        <b style={{flex:1,fontSize:16}}>Copa Grosspi</b>
+        <select value={year} onChange={e=>setYear(Number(e.target.value))} aria-label="Año"
+          style={{backgroundColor:"#2d4a2d",color:"#fff",border:"none",borderRadius:14,padding:"5px 10px",fontSize:13,fontWeight:700}}>
+          {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
+        </select>
+      </div>
+      <nav className="grosspi-bottomnav" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:950,backgroundColor:"#fff",borderTop:"1px solid #e1e5df",paddingBottom:"env(safe-area-inset-bottom)"}}>
+        {[["dashboard","⌂","Inicio"],["ranking","🏆","Ranking"],["rounds","📅","Rondas"],["picado","🍻","Picado"],["__mas","⋯","Más"]].map(([id, ic, lb]) => {
+          const activa = id === "__mas"
+            ? !["dashboard","ranking","rounds","round-detail","picado","player-detail"].includes(view)
+            : id === view || (id === "rounds" && view === "round-detail") || (id === "ranking" && view === "player-detail");
+          return (
+            <button key={id} onClick={() => id === "__mas" ? setMenuOpen(true) : nav(id)}
+              style={{flex:1,border:"none",background:"none",padding:"8px 0 9px",color:activa?"#1a472a":"#7a8a7a",fontWeight:activa?700:500,fontSize:10,cursor:"pointer"}}>
+              <span style={{display:"block",fontSize:19,lineHeight:"22px",filter:activa?"none":"grayscale(0.6)"}}>{ic}</span>{lb}
+              {id === "__mas" && isAdmin && pending.length > 0 && <span style={{marginLeft:3,backgroundColor:"#ef4444",color:"#fff",borderRadius:8,fontSize:9,padding:"0 5px"}}>{pending.length}</span>}
+            </button>
+          );
+        })}
+      </nav>
+      {["dashboard","ranking","rounds"].includes(view) && (
+        <button className="grosspi-fab" onClick={() => nav("manual")}
+          style={{position:"fixed",right:14,bottom:"calc(74px + env(safe-area-inset-bottom))",zIndex:945,backgroundColor:"#1a472a",color:"#fff",border:"none",borderRadius:24,padding:"12px 18px",fontWeight:700,fontSize:14,boxShadow:"0 4px 14px rgba(0,0,0,0.25)",cursor:"pointer"}}>
+          {isAdmin ? "＋ Tarjeta" : "＋ Enviar tarjeta"}
+        </button>
+      )}
+
+      {/* Mobile hamburger — reemplazado por la barra inferior ("Más") */}
       <button
         className="grosspi-hamburger"
         style={S.hamburger}
@@ -837,26 +1011,260 @@ export default function App() {
 
       {/* Main */}
       <main style={S.main}>
-        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcp2026} isAdmin={isAdmin} />}
-        {view==="rounds" && <Rounds rounds={yearRounds} players={players} nav={nav} year={year} hcp2026={hcp2026} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} />}
-        {view==="round-detail" && <RoundDetail rid={selRound} rounds={rounds} players={players} nav={nav} year={year} hcp2026={hcp2026} allYearRounds={yearRounds} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} photoIndex={photoIndex} />}
-        {view==="players" && <Players rankings={rankings} nav={nav} year={year} hcp2026={hcp2026} />}
-        {view==="player-detail" && <PlayerDetail pid={selPlayer} rankings={rankings} rounds={yearRounds} allRounds={rounds} nav={nav} year={year} hcp2026={hcp2026} players={players} />}
-        {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcp2026} availableYears={availableYears} />}
-        {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcp2026} />}
-        {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} />}
-        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} />}
-        {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcp2026} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
-        {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} />}
-        {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} />}
+        {MODO_PRUEBA && (
+          <div className="banner-prueba" style={{position:"sticky",top:0,zIndex:900,margin:"-4px 0 12px",padding:"8px 12px",borderRadius:8,backgroundColor:"#7c3aed",color:"#fff",fontSize:12,fontWeight:700,display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+            <span>🧪 MODO PRUEBA · lo que hagas aquí no afecta la app real</span>
+            <button onClick={salirModoPrueba} style={{border:"1px solid rgba(255,255,255,.6)",background:"transparent",color:"#fff",borderRadius:6,padding:"3px 8px",fontSize:11,cursor:"pointer"}}>Salir</button>
+          </div>
+        )}
+        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} />}
+        {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} />}
+        {view==="rounds" && <Rounds rounds={yearRounds} players={players} nav={nav} year={year} hcp2026={hcpYear} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} />}
+        {view==="round-detail" && <RoundDetail rid={selRound} rounds={rounds} players={players} nav={nav} year={year} hcp2026={hcpYear} allYearRounds={yearRounds} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} photoIndex={photoIndex} />}
+        {view==="players" && <Players rankings={rankings} nav={nav} year={year} hcp2026={hcpYear} />}
+        {view==="player-detail" && <PlayerDetail pid={selPlayer} rankings={rankings} rounds={yearRounds} allRounds={rounds} nav={nav} year={year} hcp2026={hcpYear} players={players} />}
+        {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcpYear} availableYears={availableYears} />}
+        {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcpYear} />}
+        {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} />}
+        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} />}
+        {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
+        {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} year={year} temporada={temporadas[year]} />}
+        {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} temporadas={temporadas} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio} />}
         {view==="settings" && !isAdmin && <div style={S.empty}>🔒 Acceso restringido a administradores</div>}
       </main>
     </div>
   );
 }
 
+// ======== DISEÑO MÓVIL 2027 ========
+// Mientras se carga una tarjeta se esconde la barra inferior (el teclado usa ese espacio)
+function useModoCarga() {
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.body.classList.add("cargando");
+    return () => document.body.classList.remove("cargando");
+  }, []);
+}
+
+const YO_KEY = "grosspi:yo";
+
+// Ranking en filas compactas (celular): sin deslizar; el detalle por ronda se abre al tocar
+function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData }) {
+  const [abierto, setAbierto] = useState(null);
+  const n = mejoresAnio(year);
+  const lista = modo === "gross"
+    ? [...rankings].sort((a, b) => b.totalGross - a.totalGross)
+    : rankings;
+  const visibles = (limite ? lista.slice(0, limite) : lista).filter(p => p.tarjetas > 0 || !limite);
+  return (
+    <div>
+      {visibles.map((p, i) => {
+        const pts = modo === "gross" ? p.totalGross : p.totalNet;
+        const porRonda = modo === "gross" ? p.grossByMonth : p.netByMonth;
+        const cuentan = modo === "gross" ? p.best7GrossLabels : p.best7NetLabels;
+        const open = abierto === p.id;
+        return (
+          <div key={p.id} style={{ borderBottom: "1px solid #eef1ec" }}>
+            <div onClick={() => setAbierto(open ? null : p.id)}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 4px", cursor: "pointer" }}>
+              <div style={{ width: 26, textAlign: "center", fontWeight: 800, color: "#6b7280", fontSize: i < 3 ? 17 : 13 }}>
+                {i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
+                <div style={{ fontSize: 11, color: "#6b7280" }}>HCP {p.currentHcp ?? hcpData?.[p.id]?.inicial ?? p.handicap ?? "—"} · {p.tarjetas} tarj.{p.tarjetas > n ? ` · cuentan ${n}` : ""}</div>
+              </div>
+              <div style={{ fontWeight: 800, color: "#1a472a", fontSize: 17 }}>{pts}</div>
+            </div>
+            {open && (
+              <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 8, margin: "0 0 8px" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  {Object.entries(porRonda || {}).map(([rn, v]) => {
+                    const cuenta = cuentan ? cuentan.has(rn) : true;
+                    return (
+                      <span key={rn} style={{ fontSize: 11, borderRadius: 6, padding: "3px 6px",
+                        backgroundColor: cuenta ? "#1a472a" : "#fff", color: cuenta ? "#fff" : "#6b7280", border: `1px solid ${cuenta ? "#1a472a" : "#d6dfd4"}` }}>
+                        {String(rn).split(" - ")[0].replace("Adicional", "Adic.")} {v}
+                      </span>
+                    );
+                  })}
+                  {!Object.keys(porRonda || {}).length && <span style={{ fontSize: 12, color: "#6b7280" }}>Sin tarjetas este año.</span>}
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6, fontSize: 11, color: "#6b7280" }}>
+                  <span>Verde = cuenta para el ranking</span>
+                  <button style={{ ...S.link, fontSize: 12, padding: 0 }} onClick={() => nav("player-detail", { pid: p.id })}>Ver jugador →</button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RankingView({ rankings, nav, year, hcpData }) {
+  const [modo, setModo] = useState("net");
+  const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
+  return (
+    <div style={S.view}>
+      <div style={S.hdr}>
+        <h1 style={S.title}>Ranking {year}</h1>
+        <p style={S.sub}>Suma de las mejores {mejoresAnio(year)} tarjetas · toca un jugador para ver sus rondas</p>
+      </div>
+      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+        {[["net", "Neto"], ["gross", "Gross"]].map(([k, l]) => (
+          <button key={k} style={{ ...S.chip, ...(modo === k ? chipOn : {}) }} onClick={() => setModo(k)}>{l}</button>
+        ))}
+      </div>
+      <div style={{ ...S.card, padding: "4px 12px" }}>
+        <RankingCompacto rankings={rankings} nav={nav} year={year} modo={modo} hcpData={hcpData} />
+      </div>
+    </div>
+  );
+}
+
+// Mi temporada: la pantalla del jugador. Se elige el nombre una vez y queda en el teléfono.
+function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
+  const [yo, setYoState] = useState(() => lsGet(YO_KEY, null));
+  const setYo = (v) => { setYoState(v); lsSet(YO_KEY, v); };
+  const [cambiando, setCambiando] = useState(false);
+
+  if (!yo || cambiando || !players.some(p => p.id === yo)) {
+    return (
+      <div style={{ ...S.card, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 200px", fontSize: 13 }}><b>¿Quién eres?</b> Elige tu nombre para ver tu temporada al abrir la app.</div>
+        <select style={{ ...S.input, maxWidth: 240 }} value="" onChange={e => { if (e.target.value) { setYo(e.target.value); setCambiando(false); } }}>
+          <option value="">Elegir jugador…</option>
+          {[...players].sort((a, b) => a.name.localeCompare(b.name, "es")).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {cambiando && <button style={S.link} onClick={() => setCambiando(false)}>Cancelar</button>}
+      </div>
+    );
+  }
+
+  const idx = rankings.findIndex(p => p.id === yo);
+  const me = rankings[idx];
+  const nombre = players.find(p => p.id === yo)?.name || "";
+  if (!me) return null;
+  const n = mejoresAnio(year);
+  const jugados = me.tarjetas;
+  const conTarjetas = rankings.filter(p => p.tarjetas > 0).length;
+  const tercero = rankings[2];
+  const dif = idx > 2 && tercero ? tercero.totalNet - me.totalNet : null;
+  const entradas = Object.entries(me.netByMonth || {});
+  const maxV = Math.max(36, ...entradas.map(([, v]) => v));
+  const descartadas = entradas.filter(([rn]) => me.best7NetLabels && !me.best7NetLabels.has(rn));
+  const quedan = Math.max(0, rondasAnio(year).length - jugados);
+  return (
+    <div style={{ ...S.card, borderTop: "4px solid #1a472a" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+        <div style={{ fontSize: 12, color: "#6b7280", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>Mi temporada {year}</div>
+        <button style={{ ...S.link, fontSize: 11 }} onClick={() => setCambiando(true)}>{nombre.split(" ")[0]} · cambiar</button>
+      </div>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
+        <div style={{ fontSize: 13, color: "#6b7280" }}>
+          {jugados ? <>de {conTarjetas} · <b style={{ color: "#1a472a" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
+        </div>
+      </div>
+      {dif != null && dif >= 0 && <div style={{ fontSize: 12, color: "#374151", marginTop: 2 }}>A {dif} pts del 3° lugar</div>}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
+        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
+          <div style={S.kpiLbl}>HCP próxima</div><div style={{ fontSize: 20, fontWeight: 800, color: "#1a472a" }}>{me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—"}</div>
+        </div>
+        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
+          <div style={S.kpiLbl}>Tarjetas</div><div style={{ fontSize: 20, fontWeight: 800, color: "#1a472a" }}>{jugados}<span style={{ fontSize: 11, color: "#6b7280", fontWeight: 600 }}> · {Math.min(jugados, n)} cuentan</span></div>
+        </div>
+        <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
+          <div style={S.kpiLbl}>Por jugar</div><div style={{ fontSize: 20, fontWeight: 800, color: "#1a472a" }}>{quedan}</div>
+        </div>
+      </div>
+      {entradas.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 64 }}>
+            {entradas.map(([rn, v]) => {
+              const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
+              return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(6, (v / maxV) * 100)}%`, borderRadius: "4px 4px 0 0", backgroundColor: cuenta ? "#1a472a" : "#cbd5c9" }} />;
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 4, fontSize: 9, color: "#6b7280", marginTop: 3 }}>
+            {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{String(rn).split(" - ")[0].replace("Adicional ", "A")}<br />{v}</span>)}
+          </div>
+          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${String(rn).split(" - ")[0]} (${v})`).join(", ")}</div>}
+        </div>
+      )}
+      <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "12px", fontSize: 14 }} onClick={() => nav("manual")}>
+        {isAdmin ? "＋ Cargar tarjeta" : "＋ Enviar mi tarjeta"}
+      </button>
+    </div>
+  );
+}
+
+// Palmarés: campeón de la Copa Grosspi y de la Copa del Picado por año terminado
+function Palmares({ filas }) {
+  if (!filas.length) return null;
+  return (
+    <div style={S.card}>
+      <h2 style={S.cardTitle}>🏆 Palmarés</h2>
+      <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+        <th style={{ ...S.th, textAlign: "left" }}>Año</th><th style={{ ...S.th, textAlign: "left" }}>Copa Grosspi</th><th style={{ ...S.th, textAlign: "left" }}>Copa del Picado</th>
+      </tr></thead><tbody>
+        {filas.map(f => (
+          <tr key={f.y} style={S.tr}>
+            <td style={{ ...S.td, textAlign: "left", fontWeight: 700 }}>{f.y}</td>
+            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.grosspi ? <><b>{f.grosspi.name}</b> <span style={{ color: "#6b7280", fontSize: 11 }}>{f.grosspi.pts} pts</span></> : "—"}</td>
+            <td style={{ ...S.td, textAlign: "left", whiteSpace: "normal" }}>{f.picado ? <><b>{f.picado.name}</b> <span style={{ color: "#6b7280", fontSize: 11 }}>{f.picado.pts} pts</span></> : "—"}</td>
+          </tr>
+        ))}
+      </tbody></table></div>
+    </div>
+  );
+}
+
+// Compartir la fecha: arma una imagen con la clasificación para mandarla al chat del grupo
+async function compartirRonda(round, board) {
+  const filas = board.slice(0, 24);
+  const W = 1080, rowH = 64, top = 230, H = top + filas.length * rowH + 110;
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  x.fillStyle = "#f5f7f3"; x.fillRect(0, 0, W, H);
+  x.fillStyle = "#1a2e1a"; x.fillRect(0, 0, W, 170);
+  x.fillStyle = "#fff"; x.font = "800 52px system-ui, sans-serif"; x.fillText(round.name || "Ronda", 56, 86);
+  x.font = "400 30px system-ui, sans-serif"; x.fillStyle = "#b0c8b0";
+  const fecha = round.date ? new Date(round.date + "T12:00:00").toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" }) : "";
+  x.fillText(`Copa Grosspi · ${fecha}`, 56, 136);
+  x.fillStyle = "#6b7280"; x.font = "600 24px system-ui, sans-serif";
+  x.fillText("#", 56, top - 24); x.fillText("JUGADOR", 130, top - 24);
+  x.textAlign = "right"; x.fillText("HCP", 720, top - 24); x.fillText("GOLPES", 860, top - 24); x.fillText("NETO", 1020, top - 24); x.textAlign = "left";
+  filas.forEach((e, i) => {
+    const y = top + i * rowH;
+    x.fillStyle = i % 2 ? "#f5f7f3" : "#ffffff"; x.fillRect(32, y, W - 64, rowH);
+    x.fillStyle = "#1a2e1a"; x.font = "700 30px system-ui, sans-serif";
+    x.fillText(String(i + 1), 56, y + 42);
+    x.font = (i < 3 ? "700 " : "500 ") + "30px system-ui, sans-serif";
+    x.fillText(e.player?.name || "", 130, y + 42);
+    x.textAlign = "right"; x.font = "500 28px system-ui, sans-serif"; x.fillStyle = "#374151";
+    x.fillText(String(e.hcp ?? ""), 720, y + 42); x.fillText(String(e.totalStrokes ?? ""), 860, y + 42);
+    x.fillStyle = "#1a472a"; x.font = "800 32px system-ui, sans-serif"; x.fillText(String(e.netPts), 1020, y + 42);
+    x.textAlign = "left";
+  });
+  x.fillStyle = "#6b7280"; x.font = "400 22px system-ui, sans-serif";
+  x.fillText("Stableford neto · Las Lomas de La Dehesa", 56, H - 44);
+  const blob = await new Promise(r => c.toBlob(r, "image/png"));
+  const nombre = `${(round.name || "ronda").replace(/[^A-Za-z0-9]+/g, "_")}.png`;
+  const file = new File([blob], nombre, { type: "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: round.name }); return; } catch (e) { if (e?.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nombre; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 // ======== DASHBOARD ========
-function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin}) {
+function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
   const months = year === 2025 ? ['Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'] : null;
@@ -865,16 +1273,24 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
 
   return (
     <div style={S.view}>
-      <div style={S.hdr}><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={S.sub}>Stableford Neto · Mejores 7 Tarjetas · Las Lomas de La Dehesa</p></div>
+      <div style={S.hdr}><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={S.sub}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
+
+      <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} />
 
       {/* Summary */}
       <div style={S.grid4}>
         <div style={S.kpi}><div style={S.kpiVal}>{players.length}</div><div style={S.kpiLbl}>Jugadores</div></div>
         <div style={S.kpi}><div style={S.kpiVal}>{rounds.length}</div><div style={S.kpiLbl}>Rondas {year}</div></div>
-        <div style={S.kpi}><div style={{...S.kpiVal,color:"#b8860b"}}>{rankings[0]?.totalNet||0}</div><div style={S.kpiLbl}>Pts Líder (Best 7)</div></div>
+        <div style={S.kpi}><div style={{...S.kpiVal,color:"#b8860b"}}>{rankings[0]?.totalNet||0}</div><div style={S.kpiLbl}>Pts Líder (Mejores {mejoresAnio(year)})</div></div>
         <div style={S.kpi}><div style={S.kpiVal}>{rankings[0]?.avgNet?.toFixed(1)||"-"}</div><div style={S.kpiLbl}>Mejor Prom/Tarjeta</div></div>
       </div>
 
+      {year >= 2027 && !temporadaDe(year) && (
+        <div style={{...S.card,borderLeft:"4px solid #f59e0b",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
+          <b>Temporada {year} sin configurar.</b> Mientras no se abra, los HCP iniciales parten en 20.
+          {isAdmin ? <> Ábrela en <button style={{...S.link,fontSize:13,padding:0}} onClick={()=>nav("settings")}>Config → Temporadas</button>.</> : " El admin debe abrirla."}
+        </div>
+      )}
       {rounds.length === 0 && year >= 2026 && (
         <div style={{...S.card,textAlign:"center",padding:40}}>
           <div style={{fontSize:48,marginBottom:12}}>⛳</div>
@@ -886,15 +1302,24 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
         </div>
       )}
 
+      {/* Ranking compacto (celular) */}
+      <div style={{...S.card,padding:"10px 12px"}} className="solo-movil">
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <h2 style={{...S.cardTitle,margin:0}}>🏆 Ranking {year}</h2>
+          <button style={S.link} onClick={()=>nav("ranking")}>Ver todos →</button>
+        </div>
+        <RankingCompacto rankings={rankings} nav={nav} year={year} limite={10} hcpData={hcp2026} />
+      </div>
+
       {/* Ranking */}
-      <div style={S.card}>
+      <div style={S.card} className="solo-escritorio">
         <div style={S.cardHdr}>
           <div>
             <h2 style={{...S.cardTitle,margin:0}}>🏆 Ranking Campeonato {year}</h2>
             <div style={{fontSize:11,color:"#6b7280",marginTop:3}}>
-              {rankings.some(p=>p.tarjetas>=7)
-                ? "Suma de mejores 7 tarjetas · jugadores con menos de 7 suman todas"
-                : "Suma de todas las tarjetas jugadas (aún no hay jugadores con 7+)"}
+              {rankings.some(p=>p.tarjetas>=mejoresAnio(year))
+                ? `Suma de mejores ${mejoresAnio(year)} tarjetas · jugadores con menos de ${mejoresAnio(year)} suman todas`
+                : `Suma de todas las tarjetas jugadas (aún no hay jugadores con ${mejoresAnio(year)}+)`}
             </div>
           </div>
           <button style={S.link} onClick={()=>nav("players")}>Ver todos →</button>
@@ -948,6 +1373,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
           );
         })}
       </div>
+      <Palmares filas={palmares || []} />
     </div>
   );
 }
@@ -1233,6 +1659,8 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                 );
               })()}
             </div>
+            <div style={{display:"flex",gap:8,flexShrink:0,flexWrap:"wrap"}}>
+              <button onClick={() => compartirRonda(round, board).catch(()=>{})} style={{...S.btn,...S.btnS,fontSize:13,padding:"8px 14px"}}>📤 Compartir</button>
             {isAdmin && (
               <div style={{display:"flex",gap:8,flexShrink:0}}>
                 <button
@@ -1245,6 +1673,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                 >🗑️ Eliminar ronda</button>
               </div>
             )}
+            </div>
           </div>
         </div>
       )}
@@ -1496,7 +1925,7 @@ function HcpEvolutionCard({ history, handicap }) {
               <div style={{fontSize:9,marginBottom:1,
                 color:isLast?"rgba(255,255,255,0.7)":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#6b7280":"#93c5fd"),
                 whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:65}}>
-                {isIni ? (h.roundName.includes("2026")?"Ini.2026":"Ini.2025") : h.roundName.split(" - ")[0]}
+                {isIni ? ("Ini." + ((h.roundName.match(/20\d\d/) || [h.year])[0])) : h.roundName.split(" - ")[0]}
               </div>
               <div style={{fontSize:15,fontWeight:800,color:isLast?"#fff":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#1a472a":"#1d4ed8")}}>{h.hcp}</div>
             </div>
@@ -1505,7 +1934,7 @@ function HcpEvolutionCard({ history, handicap }) {
       </div>
       <div style={{fontSize:11,color:"#9ca3af",marginTop:8}}>
         ◇ HCP Inicial · ● HCP después de cada ronda
-        {availYears.length > 1 && " · 🟢 2025 · 🔵 2026"}
+        {availYears.length > 1 && (" · 🟢 2025 · 🔵 " + availYears.filter(y => y >= 2026).join("–"))}
         {" · ⭐ último = "}<b>{lastHcp}</b>
       </div>
     </div>
@@ -1630,18 +2059,23 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
       if (hcp !== null) history.push({ roundName: r.name, hcp, date: r.date, year: 2025 });
     });
 
-    // Add HCP Inicial 2026 as anchor — this is the HCP carried into the 2026 season
-    const hcp2026Inicial = hcp2026[pid]?.inicial ?? p.handicap;
-    history.push({ roundName: "HCP Inicial 2026", hcp: hcp2026Inicial, date: "2026-01-01", year: 2026, isInicial: true });
+    // Un ancla "HCP Inicial {año}" por temporada: cada año parte de su propio HCP inicial
+    const porAnio = hcp2026.__porAnio || { 2026: hcp2026 };
+    const anios = [...new Set([2026, ...rounds2026plus.filter(r => r.scores?.[pid]).map(roundYear)])].sort();
+    const anclaDe = (y) => ({ roundName: `HCP Inicial ${y}`, hcp: porAnio[y]?.[pid]?.inicial ?? p.handicap, date: `${y}-01-01`, year: y, isInicial: true });
+    let anioActual = null;
 
     // 2026+: use rIdx+1 to get HCP AFTER each round
     rounds2026plus.forEach((r, rIdx) => {
       if (!r.scores?.[pid]) return;
+      const ry = roundYear(r);
+      if (ry !== anioActual) { history.push(anclaDe(ry)); anioActual = ry; }
       const _pd2 = r.scores_log?.[pid]?.playedAt || r.date;
           const _ad2 = new Date(new Date(_pd2).getTime()+86400000).toISOString().slice(0,10);
           const hcp = calcDynamicHcp(pid, "__after__"+_ad2, rounds2026plus, players, hcp2026);
       history.push({ roundName: r.name, hcp, date: r.date, year: roundYear(r) });
     });
+    if (anioActual === null) history.push(anclaDe(anios.at(-1)));
     return history;
   }, [allSorted, pid, p, hcp2026, players]);
 
@@ -2063,25 +2497,25 @@ function compressPhoto(file, maxDim = 900, quality = 0.65) {
   });
 }
 
-// Compress photo for FIREBASE STORAGE — legible scorecard, ~120-150KB
+// Foto para la base: 1000px / JPEG 0.6 (~45-70KB), legible. Hasta 2026 era 1200px / 0.75 (~120-150KB).
 function compressPhotoForDB(dataUrl) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
+      const scale = Math.min(1, 1000 / Math.max(img.width, img.height));
       const w = Math.round(img.width * scale);
       const h = Math.round(img.height * scale);
       const canvas = document.createElement("canvas");
       canvas.width = w; canvas.height = h;
       canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL("image/jpeg", 0.75));
+      resolve(canvas.toDataURL("image/jpeg", 0.6));
     };
     img.src = dataUrl;
   });
 }
 
 // ======== PLAYER PHOTO UPLOAD (jugadores) ========
-function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
+function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }) {
   const [step, setStep] = useState(1);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [count, setCount] = useState(null);
@@ -2091,12 +2525,17 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
   const [photo, setPhoto] = useState(null);
   const [sent, setSent] = useState(null);
   const [sending, setSending] = useState(false);
+  const [sug, setSug] = useState(null);
+  const [conScores, setConScores] = useState(false);
+  const [grid, setGrid] = useState({});
 
   const nameOf = pid => players.find(p => p.id === pid)?.name || pid;
 
   const reset = () => {
     setStep(1); setCount(null); setSelected([]); setBaseRound(""); setPlayerRound({}); setPhoto(null);
+    setSug(null); setConScores(false); setGrid({});
   };
+  const setCelda = (pid, h, v) => setGrid(g => { const row = [...(g[pid] || Array(18).fill(null))]; row[h] = v; return { ...g, [pid]: row }; });
 
   const togglePlayer = pid => setSelected(prev => {
     if (prev.includes(pid)) {
@@ -2108,10 +2547,14 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
 
   const roundOf = useCallback((pid) => playerRound[pid] || baseRound, [playerRound, baseRound]);
 
+  // Rondas del año de la FECHA de la tarjeta (no del año elegido en el menú)
+  const yrFecha = anioDeFecha(date) || new Date().getFullYear();
+  const roundsAnio = useMemo(() => (allRounds || yearRounds || []).filter(r => roundYear(r) === yrFecha), [allRounds, yearRounds, yrFecha]);
+  const nombresAnio = rondasAnio(yrFecha);
   const playersOfRound = useCallback((rn) => {
-    const r = (yearRounds || []).find(x => x.name === rn);
+    const r = roundsAnio.find(x => x.name === rn);
     return r?.scores ? Object.keys(r.scores) : [];
-  }, [yearRounds]);
+  }, [roundsAnio]);
 
   const dupes = useMemo(
     () => selected.filter(pid => roundOf(pid) && playersOfRound(roundOf(pid)).includes(pid)),
@@ -2119,9 +2562,18 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
   );
 
   const freeAdicionalFor = useCallback(
-    (pid) => ROUND_NAMES.filter(rn => rn.startsWith("Adicional") && !playersOfRound(rn).includes(pid)),
-    [playersOfRound]
+    (pid) => nombresAnio.filter(rn => /^adicional/i.test(rn) && !playersOfRound(rn).includes(pid)),
+    [playersOfRound, nombresAnio]
   );
+
+
+  // Al llegar al paso 3 sin ronda elegida: sugerir la del mes y mover a Adicional a quien ya la jugó
+  useEffect(() => {
+    if (step !== 3 || baseRound) return;
+    const sg = sugerirRondas({ date, selected, roundsAnio, nombres: nombresAnio });
+    setSug(sg);
+    if (sg) { setBaseRound(sg.base); setPlayerRound(sg.excepciones); }
+  }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handlePhoto = async f => {
     if (!f?.type?.startsWith("image/")) return;
@@ -2140,7 +2592,14 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
       let i = 0;
       for (const [rn, pids] of Object.entries(grupos)) {
         const nombres = pids.map(nameOf);
+        // Scores opcionales del jugador: sólo de quienes tienen los 18 hoyos
+        const scores = {};
+        if (conScores) pids.forEach(pid => {
+          const row = grid[pid];
+          if (row && row.length === 18 && row.every(v => v !== null && v !== undefined)) scores[pid] = row.map(v => Number(v) || 0);
+        });
         await addPendingRequest({
+          ...(Object.keys(scores).length ? { scores } : {}),
           id: "req" + stamp + "-" + (++i),
           roundName: rn,
           date,
@@ -2169,7 +2628,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
     <div style={S.view}>
       <div style={S.hdr}>
         <h1 style={S.title}>Subir Foto de Tarjeta</h1>
-        <p style={S.sub}>Paso a paso — el admin validará e ingresará los scores</p>
+        <p style={S.sub}>Paso a paso — si además ingresas los scores, el admin solo tiene que revisarlos</p>
       </div>
 
       {sent && (
@@ -2197,12 +2656,13 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
 
       {step === 3 && (
         <>
+          <AvisoSugerencia sug={sug} nameOf={nameOf} date={date} />
           <StepRondas
             players={players} selected={selected}
             baseRound={baseRound} setBaseRound={setBaseRound}
             playerRound={playerRound} setPlayerRound={setPlayerRound}
             roundOf={roundOf} playersOfRound={playersOfRound} freeAdicionalFor={freeAdicionalFor}
-            dupes={dupes} overwriteOk={{}} setOverwriteOk={null} bloquea={false}
+            dupes={dupes} overwriteOk={{}} setOverwriteOk={null} bloquea={false} nombres={nombresAnio}
           />
           <StepNav onBack={()=>setStep(2)} onNext={()=>setStep(4)} nextDisabled={!baseRound} nextLabel="Adjuntar foto →" />
         </>
@@ -2238,6 +2698,21 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
               </div>
             )}
           </div>
+          <div style={S.card}>
+            <h2 style={S.cardTitle}>✍️ Scores (opcional)</h2>
+            {!conScores ? (
+              <>
+                <p style={{fontSize:12,color:"#6b7280",marginTop:0}}>Si los ingresas, el admin solo los revisa contra la foto en vez de transcribirlos.</p>
+                <button style={{...S.btn,...S.btnS}} onClick={()=>{ setConScores(true); setGrid(g => Object.fromEntries(selected.map(pid => [pid, g[pid] || Array(18).fill(null)]))); }}>Ingresar scores</button>
+              </>
+            ) : (
+              <>
+                <TecladoTarjeta sel={selected} grid={grid} onSet={setCelda} nameOf={nameOf} etiqueta={(pid)=>chipRonda(roundOf(pid))}
+                  resumen={<ResumenTarjeta sel={selected} grid={grid} nameOf={nameOf} />} />
+                <button style={{...S.btn,...S.btnS,marginTop:8,fontSize:12}} onClick={()=>{ setConScores(false); setGrid({}); }}>Quitar scores</button>
+              </>
+            )}
+          </div>
           <StepNav onBack={()=>setStep(3)} onNext={submit} nextDisabled={!photo || sending}
             nextLabel={sending ? "Enviando..." : "📤 Enviar al Admin"}
             aviso={!photo ? "La foto de la tarjeta es obligatoria" : null} />
@@ -2247,6 +2722,212 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds }) {
   );
 }
 
+
+// ======== TECLADO DE TARJETA (carga rápida desde el celular) ========
+// La tarjeta se ve como la física (ida y vuelta, una fila por jugador) y se llena con un teclado
+// propio: un toque por hoyo, avanza solo, sin abrir el teclado del teléfono.
+// grid: { pid: Array(18) de número | null }  ·  0 = levantó (0 pts)  ·  onSet(pid, hoyo, valor|null)
+function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, listoLabel = "Listo →", listoActivo }) {
+  useModoCarga(); // mientras el teclado está en pantalla se esconde la barra inferior
+  const [cur, setCur] = useState({ p: 0, h: 0 });
+  const [orden, setOrden] = useState("jugador"); // jugador: fila por fila como la tarjeta | hoyo: hoyo a hoyo
+  const n = sel.length;
+  const vacio = () => Array(18).fill(null);
+  const p = Math.min(cur.p, Math.max(n - 1, 0));
+  const c = { p, h: cur.h };
+
+  const avanzar = (x) => {
+    if (orden === "jugador") return x.h < 17 ? { p: x.p, h: x.h + 1 } : x.p < n - 1 ? { p: x.p + 1, h: 0 } : x;
+    return x.p < n - 1 ? { p: x.p + 1, h: x.h } : x.h < 17 ? { p: 0, h: x.h + 1 } : x;
+  };
+  const retroceder = (x) => {
+    if (orden === "jugador") return x.h > 0 ? { p: x.p, h: x.h - 1 } : x.p > 0 ? { p: x.p - 1, h: 17 } : x;
+    return x.p > 0 ? { p: x.p - 1, h: x.h } : x.h > 0 ? { p: n - 1, h: x.h - 1 } : x;
+  };
+  const valor = (x) => grid[sel[x.p]]?.[x.h];
+  const tecla = (k) => {
+    if (!n) return;
+    if (k === "<") return setCur(retroceder(c));
+    if (k === ">") return setCur(avanzar(c));
+    if (k === "del") {
+      const v = valor(c);
+      if (v === null || v === undefined || v === "") { const b = retroceder(c); onSet(sel[b.p], b.h, null); setCur(b); }
+      else onSet(sel[c.p], c.h, null);
+      return;
+    }
+    onSet(sel[c.p], c.h, k);
+    setCur(avanzar(c));
+  };
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+      if (/^[1-9]$/.test(e.key)) { e.preventDefault(); tecla(Number(e.key)); }
+      else if (e.key === "0" || e.key === "-") { e.preventDefault(); tecla(0); }
+      else if (e.key === "Backspace") { e.preventDefault(); tecla("del"); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); tecla(">"); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); tecla("<"); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const bloque = (desde) => (
+    <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", marginBottom: 8, backgroundColor: "#fff", borderRadius: 8, overflow: "hidden" }}>
+      <colgroup><col style={{ width: "21%" }} />{Array.from({ length: 9 }, (_, i) => <col key={i} />)}<col style={{ width: "11%" }} /></colgroup>
+      <tbody>
+        <tr style={{ backgroundColor: "#1a2e1a", color: "#fff" }}>
+          <td style={{ fontSize: 10, padding: "4px 4px", fontWeight: 700 }}>{desde ? "VUELTA" : "IDA"}</td>
+          {Array.from({ length: 9 }, (_, i) => <td key={i} style={{ fontSize: 12, fontWeight: 700, textAlign: "center", padding: "4px 0" }}>{desde + i + 1}</td>)}
+          <td style={{ fontSize: 10, fontWeight: 700, textAlign: "center" }}>{desde ? "IN" : "OUT"}</td>
+        </tr>
+        <tr style={{ backgroundColor: "#f3f4f6" }}>
+          <td style={{ fontSize: 10, padding: "2px 4px", color: "#6b7280" }}>Par</td>
+          {COURSE.pars.slice(desde, desde + 9).map((x, i) => <td key={i} style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{x}</td>)}
+          <td style={{ fontSize: 11, textAlign: "center", color: "#6b7280" }}>{COURSE.pars.slice(desde, desde + 9).reduce((a, b) => a + b, 0)}</td>
+        </tr>
+        {sel.map((pid, pi) => {
+          const row = grid[pid] || vacio();
+          const parte = row.slice(desde, desde + 9);
+          const completo = parte.every(v => v !== null && v !== undefined && v !== "");
+          const suma = parte.reduce((a, v) => a + (Number(v) || 0), 0);
+          const { nombre, apellido } = nombreCorto(nameOf(pid));
+          return (
+            <tr key={pid} style={{ borderTop: "1px solid #e5e7eb", backgroundColor: c.p === pi ? "#f0f7f0" : "#fff" }}>
+              <td style={{ padding: "3px 4px", overflow: "hidden" }} onClick={() => setCur({ p: pi, h: desde })}>
+                <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombre}</div>
+                <div style={{ fontSize: 9, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{apellido}</div>
+                {etiqueta && !desde && etiqueta(pid)}
+              </td>
+              {parte.map((v, i) => {
+                const h = desde + i;
+                const activo = c.p === pi && c.h === h;
+                const vacia = v === null || v === undefined || v === "";
+                return (
+                  <td key={i} onClick={() => setCur({ p: pi, h })}
+                    style={{ textAlign: "center", height: 40, cursor: "pointer", padding: 0,
+                      fontSize: 16, fontWeight: 800, color: v === 0 || v === "0" ? "#9ca3af" : !vacia ? scoreColor(Number(v), COURSE.pars[h]) : "#d1d5db",
+                      outline: activo ? "3px solid #1a472a" : "none", outlineOffset: -3,
+                      backgroundColor: activo ? "#dcfce7" : undefined, borderLeft: "1px solid #f3f4f6" }}>
+                    {v === 0 || v === "0" ? "–" : vacia ? "·" : v}
+                  </td>
+                );
+              })}
+              <td style={{ textAlign: "center", fontSize: 13, fontWeight: 800, color: completo ? "#0f1f0f" : "#9ca3af", borderLeft: "1px solid #e5e7eb" }}>{suma || ""}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+  const kb = { height: 50, borderRadius: 10, border: "1px solid #d1d5db", backgroundColor: "#fff", fontSize: 20, fontWeight: 700, color: "#1a2e1a", cursor: "pointer", touchAction: "manipulation" };
+  if (!n) return null;
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 12, color: "#374151" }}>
+          <b>{nameOf(sel[c.p])}</b> · hoyo <b>{c.h + 1}</b> (par {COURSE.pars[c.h]})
+        </div>
+        <div style={{ display: "flex", gap: 4 }}>
+          {[["jugador", "Por jugador"], ["hoyo", "Por hoyo"]].map(([k, l]) => (
+            <button key={k} onClick={() => setOrden(k)} style={{ ...S.chip, padding: "4px 9px", fontSize: 11, ...(orden === k ? { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" } : {}) }}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {bloque(0)}
+      {bloque(9)}
+      {resumen}
+      <div style={{ position: "sticky", bottom: 0, backgroundColor: "#f5f7f3", padding: "8px 0 10px", borderTop: "1px solid #e5e7eb", zIndex: 5 }} className="teclado-tarjeta">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} onClick={() => tecla(k)}>{k}</button>)}
+          <button style={kb} onClick={() => tecla(11)}>11</button>
+          <button style={kb} onClick={() => tecla(12)}>12</button>
+          <button style={{ ...kb, fontSize: 12, color: "#6b7280" }} onClick={() => tecla(0)}>Levantó</button>
+          <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla("<")}>◀</button>
+          <button style={{ ...kb, fontSize: 18 }} onClick={() => tecla(">")}>▶</button>
+        </div>
+        <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+          <button style={{ ...kb, flex: "0 0 30%", fontSize: 15 }} onClick={() => tecla("del")}>⌫ Borrar</button>
+          {onListo && (
+            <button style={{ ...kb, flex: 1, fontSize: 15, backgroundColor: listoActivo ? "#1a472a" : "#fff", color: listoActivo ? "#fff" : "#374151" }}
+              onClick={onListo}>{listoLabel}</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Resumen bajo la tarjeta: ida / vuelta / total para comparar con lo anotado, y puntos
+function ResumenTarjeta({ sel, grid, nameOf, hcpDe }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3, margin: "4px 0 10px" }}>
+      {sel.map((pid, i) => {
+        const row = grid[pid] || [];
+        const hcp = hcpDe ? hcpDe(pid) : null;
+        const r = picadoResult(row, hcp ?? 0);
+        return (
+          <div key={pid} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12, padding: "4px 8px", borderRadius: 6, backgroundColor: "#fff", border: "1px solid #eef1ec" }}>
+            <span><b>{i + 1}. {nameOf(pid)}</b>{hcp != null ? ` · HCP ${hcp}` : ""}</span>
+            <span style={{ whiteSpace: "nowrap" }}>{r.ida}/{r.vuelta} = <b>{r.strokes}</b>{hcp != null ? <> · <b style={{ color: "#1a472a" }}>{r.net} pts</b></> : ` · ${r.gross} pts gross`}{r.vacios ? <span style={{ color: "#9ca3af" }}> · faltan {r.vacios}</span> : " ✓"}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---- Ronda sugerida según la fecha ----
+const MESES_ES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+function rondaPorFecha(date, nombres) {
+  const mes = MESES_ES[Number(String(date || "").slice(5, 7)) - 1];
+  if (!mes) return "";
+  return nombres.find(n => n.toLowerCase().includes(mes.toLowerCase())) || "";
+}
+// Propone la ronda del mes para el grupo; a quien ya la jugó lo pasa al primer Adicional libre,
+// salvo que ya haya usado un adicional ese mes (máx. 1 por mes) o no le queden adicionales.
+function sugerirRondas({ date, selected, roundsAnio, nombres }) {
+  const base = rondaPorFecha(date, nombres);
+  if (!base) return null;
+  const jugoEn = (rn, pid) => !!roundsAnio.find(r => r.name === rn)?.scores?.[pid];
+  const mes = String(date).slice(0, 7);
+  const excepciones = {}, notas = [];
+  selected.forEach(pid => {
+    if (!jugoEn(base, pid)) return;
+    const libres = nombres.filter(n => /^adicional/i.test(n) && !jugoEn(n, pid));
+    const adicMes = roundsAnio.some(r => /^adicional/i.test(r.name) && r.scores?.[pid] &&
+      String(r.scores_log?.[pid]?.playedAt || r.date || "").slice(0, 7) === mes);
+    if (adicMes) notas.push({ pid, tipo: "adicMes" });
+    else if (!libres.length) notas.push({ pid, tipo: "sinAdic" });
+    else { excepciones[pid] = libres[0]; notas.push({ pid, tipo: "movido", a: libres[0] }); }
+  });
+  return { base, excepciones, notas };
+}
+
+function AvisoSugerencia({ sug, nameOf, date }) {
+  if (!sug) return null;
+  const mes = MESES_ES[Number(String(date).slice(5, 7)) - 1]?.toLowerCase();
+  return (
+    <div style={{ ...S.card, borderLeft: "4px solid #1a472a", backgroundColor: "#f7fdf9", fontSize: 13, color: "#1a2e1a" }}>
+      <div>Ronda sugerida por la fecha: <b>{sug.base}</b>. Puedes cambiarla abajo.</div>
+      {sug.notas.map(nt => (
+        <div key={nt.pid} style={{ marginTop: 6, color: nt.tipo === "movido" ? "#92400e" : "#991b1b" }}>
+          {nt.tipo === "movido" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]}: va como <b>{nt.a}</b>.</>}
+          {nt.tipo === "adicMes" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]} y ya usó un adicional en {mes} (máx. 1 por mes).</>}
+          {nt.tipo === "sinAdic" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]} y no le quedan adicionales.</>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Etiqueta corta de ronda bajo el nombre del jugador
+function chipRonda(rn) {
+  if (!rn) return null;
+  const adic = /^adicional/i.test(rn);
+  const corto = adic ? rn.replace(/adicional/i, "Adic.") : rn.split(" - ")[0];
+  return <span style={{ display: "inline-block", fontSize: 9, fontWeight: 700, borderRadius: 4, padding: "1px 5px", marginTop: 2,
+    backgroundColor: adic ? "#fef3c7" : "#e8efe6", color: adic ? "#92400e" : "#1a472a" }}>{corto}</span>;
+}
 
 // ======== CARGAR RONDA ========
 const ROUND_NAMES = [
@@ -2270,7 +2951,7 @@ function TarjetaAdjunta({ src, onZoom }) {
   const btn = {fontSize:11,fontWeight:600,padding:"3px 9px",borderRadius:6,cursor:"pointer",
     border:"1px solid #d1d5db",backgroundColor:"#fff",color:"#374151"};
   return (
-    <div style={{position:"sticky",top:8,zIndex:50,marginBottom:14,backgroundColor:"#fff",
+    <div className="adjunta-sticky" style={{position:"sticky",top:8,zIndex:50,marginBottom:14,backgroundColor:"#fff",
       border:"1px solid #d1d5db",borderRadius:10,boxShadow:"0 2px 10px rgba(0,0,0,0.08)",overflow:"hidden"}}>
       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,
         padding:"7px 12px",backgroundColor:"#f9fafb",borderBottom: abierta ? "1px solid #e5e7eb" : "none"}}>
@@ -2422,7 +3103,7 @@ function StepJugadores({ players, count, selected, onToggle, yaCargadosEn, ronda
 // Una ronda para todos (caso normal, un clic) + excepciones por jugador.
 function StepRondas({
   players, selected, baseRound, setBaseRound, playerRound, setPlayerRound,
-  roundOf, playersOfRound, freeAdicionalFor, dupes, overwriteOk, setOverwriteOk, bloquea,
+  roundOf, playersOfRound, freeAdicionalFor, dupes, overwriteOk, setOverwriteOk, bloquea, nombres = ROUND_NAMES,
 }) {
   const nameOf = pid => players.find(p => p.id === pid)?.name || pid;
   const conExcepcion = selected.filter(pid => playerRound[pid] && playerRound[pid] !== baseRound);
@@ -2436,7 +3117,7 @@ function StepRondas({
         </p>
         <select style={{...S.input,maxWidth:320}} value={baseRound} onChange={e=>{ setBaseRound(e.target.value); setPlayerRound({}); }}>
           <option value="">Seleccionar ronda...</option>
-          {ROUND_NAMES.map(rn => <option key={rn} value={rn}>{rn}</option>)}
+          {nombres.map(rn => <option key={rn} value={rn}>{rn}</option>)}
         </select>
       </div>
 
@@ -2469,7 +3150,7 @@ function StepRondas({
                         border: dup ? "1px solid #dc2626" : exc ? "1px solid #f59e0b" : "1px solid #d1d5db",
                         color: dup ? "#991b1b" : exc ? "#92400e" : "#374151",
                         fontWeight: (dup||exc) ? 700 : 500}}>
-                      {ROUND_NAMES.map(x => <option key={x} value={x}>{x}</option>)}
+                      {nombres.map(x => <option key={x} value={x}>{x}</option>)}
                     </select>
                   </div>
 
@@ -2519,7 +3200,7 @@ function StepRondas({
   );
 }
 
-function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, removePendingRequest, photoIndex}) {
+function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, removePendingRequest, photoIndex, hcpData}) {
   const [step, setStep] = useState(1);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [count, setCount] = useState(null);              // cuántos compitieron en Grosspi
@@ -2534,13 +3215,14 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   const [previewReq, setPreviewReq] = useState(null);
   const [lightboxSrc, setLightboxSrc] = useState(null);
   const [activeReqId, setActiveReqId] = useState(null);
+  const [sug, setSug] = useState(null);
 
   const emptyScores = () => Array(18).fill("");
   const nameOf = (pid) => players.find(p => p.id === pid)?.name || pid;
 
   const reset = () => {
     setStep(1); setCount(null); setSelected([]); setBaseRound(""); setPlayerRound({});
-    setGrid({}); setOverwriteOk({}); setPhoto(null); setActiveReqId(null);
+    setGrid({}); setOverwriteOk({}); setPhoto(null); setActiveReqId(null); setSug(null);
   };
 
   const togglePlayer = (pid) => {
@@ -2573,7 +3255,8 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
     setSelected(pids);
     setBaseRound(req.roundName || "");
     setPlayerRound({});
-    setGrid(Object.fromEntries(pids.map(pid => [pid, emptyScores()])));
+    // Si el jugador ingresó los scores, vienen pre-cargados para revisar contra la foto
+    setGrid(Object.fromEntries(pids.map(pid => [pid, Array.isArray(req.scores?.[pid]) ? req.scores[pid].map(v => String(v)) : emptyScores()])));
     setOverwriteOk({});
     setPhoto(req.photo);
     setActiveReqId(req.id);
@@ -2594,10 +3277,14 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   // el tercero, que ya jugó la T8, es su Adicional.
   const roundOf = useCallback((pid) => playerRound[pid] || baseRound, [playerRound, baseRound]);
 
+  // Rondas del año de la FECHA de la tarjeta (no del año elegido en el menú)
+  const yrFecha = anioDeFecha(date) || new Date().getFullYear();
+  const roundsAnio = useMemo(() => allRounds.filter(r => roundYear(r) === yrFecha), [allRounds, yrFecha]);
+  const nombresAnio = rondasAnio(yrFecha);
   const playersOfRound = useCallback((rn) => {
-    const r = yearRounds.find(x => x.name === rn);
+    const r = roundsAnio.find(x => x.name === rn);
     return r?.scores ? Object.keys(r.scores) : [];
-  }, [yearRounds]);
+  }, [roundsAnio]);
 
   const dupInRound = useMemo(
     () => selected.filter(pid => roundOf(pid) && playersOfRound(roundOf(pid)).includes(pid)),
@@ -2605,8 +3292,8 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   );
 
   const freeAdicionalFor = useCallback(
-    (pid) => ROUND_NAMES.filter(rn => rn.startsWith("Adicional") && !playersOfRound(rn).includes(pid)),
-    [playersOfRound]
+    (pid) => nombresAnio.filter(rn => /^adicional/i.test(rn) && !playersOfRound(rn).includes(pid)),
+    [playersOfRound, nombresAnio]
   );
 
   const roundsToWrite = useMemo(() => {
@@ -2618,10 +3305,25 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   const blockingDupes = dupInRound.filter(pid => !overwriteOk[pid]);
   const yaCargadosEnBase = useMemo(() => baseRound ? playersOfRound(baseRound) : [], [baseRound, playersOfRound]);
 
+
+  // Al llegar al paso 3 sin ronda elegida: sugerir la del mes y mover a Adicional a quien ya la jugó
+  useEffect(() => {
+    if (step !== 3 || baseRound) return;
+    const sg = sugerirRondas({ date, selected, roundsAnio, nombres: nombresAnio });
+    setSug(sg);
+    if (sg) { setBaseRound(sg.base); setPlayerRound(sg.excepciones); }
+  }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handlePhoto = async f => {
     if (!f?.type?.startsWith("image/")) return;
     setPhoto(await compressPhoto(f));
   };
+
+  // Grilla numérica para el teclado (la del admin guarda strings) y HCP con que se juega esta tarjeta
+  const gridNum = useMemo(() => Object.fromEntries(selected.map(pid =>
+    [pid, (grid[pid] || emptyScores()).map(v => v === "" || v == null ? null : Number(v))])), [grid, selected]);
+  const hcpDe = useCallback((pid) => hcpData ? calcDynamicHcp(pid, "__after__" + date, allRounds, players, hcpData) : null,
+    [hcpData, date, allRounds, players]);
 
   const filledPlayers = selected.filter(pid => (grid[pid] || []).some(v => v !== "" && parseInt(v) > 0));
   const canSave = filledPlayers.length > 0 && blockingDupes.length === 0 && !saving;
@@ -2732,6 +3434,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
                       {(req.playerIds && req.playerIds.length > 1) ? "👥 " : ""}{req.playerNames || req.playerName}
                     </span>
                     <span style={{color:"#6b7280",fontSize:12,marginLeft:8}}>{req.roundName}</span>
+                    {req.scores && Object.keys(req.scores).length > 0 && <span style={{marginLeft:8,fontSize:10,fontWeight:700,color:"#166534",backgroundColor:"#dcfce7",borderRadius:4,padding:"1px 6px"}}>✍️ CON SCORES</span>}
                     <span style={{color:"#9ca3af",fontSize:11,marginLeft:8}}>
                       {req.date ? new Date(req.date+"T12:00:00").toLocaleDateString("es-CL",{day:"numeric",month:"short"}) : ""}
                     </span>
@@ -2785,12 +3488,13 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
       {/* ---- PASO 3 ---- */}
       {step === 3 && (
         <>
+          <AvisoSugerencia sug={sug} nameOf={nameOf} date={date} />
           <StepRondas
             players={players} selected={selected}
             baseRound={baseRound} setBaseRound={setBaseRound}
             playerRound={playerRound} setPlayerRound={setPlayerRound}
             roundOf={roundOf} playersOfRound={playersOfRound} freeAdicionalFor={freeAdicionalFor}
-            dupes={dupInRound} overwriteOk={overwriteOk} setOverwriteOk={setOverwriteOk} bloquea
+            dupes={dupInRound} overwriteOk={overwriteOk} setOverwriteOk={setOverwriteOk} bloquea nombres={nombresAnio}
           />
           <StepNav onBack={()=>setStep(2)} onNext={()=>setStep(4)}
             nextDisabled={!baseRound || blockingDupes.length > 0}
@@ -2805,69 +3509,16 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
       {step === 4 && (
         <>
           <div style={S.card}>
-            <h2 style={S.cardTitle}>Scores — 18 Hoyos</h2>
-            <div style={{overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
-              <table style={{borderCollapse:"separate",borderSpacing:0,width:"100%",minWidth: 120 + selected.length*100}}>
-                <thead>
-                  <tr>
-                    <th style={{position:"sticky",left:0,zIndex:2,backgroundColor:"#f9fafb",padding:"8px 6px",fontSize:11,fontWeight:700,color:"#6b7280",textAlign:"left",borderBottom:"2px solid #e5e7eb",minWidth:64}}>Hoyo</th>
-                    <th style={{padding:"8px 4px",fontSize:11,fontWeight:700,color:"#6b7280",borderBottom:"2px solid #e5e7eb",minWidth:34}}>Par</th>
-                    {selected.map(pid => {
-                      const exc = roundOf(pid) !== baseRound;
-                      return (
-                        <th key={pid} style={{padding:"8px 4px",fontSize:11,fontWeight:700,color:"#1a472a",borderBottom:"2px solid #e5e7eb",minWidth:92,maxWidth:110,
-                          backgroundColor: exc ? "#fffbeb" : "transparent"}}>
-                          <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={nameOf(pid)}>{nameOf(pid).split(" ")[0]}</div>
-                          <div style={{fontSize:10,color:"#9ca3af",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nameOf(pid).split(" ").slice(1).join(" ")}</div>
-                          <div style={{marginTop:3,fontSize:9,fontWeight:700,padding:"2px 4px",borderRadius:4,
-                            backgroundColor: exc ? "#fef3c7" : "#f3f4f6", color: exc ? "#92400e" : "#6b7280",
-                            overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={roundOf(pid)}>
-                            {roundOf(pid)}
-                          </div>
-                        </th>
-                      );
-                    })}
-                  </tr>
-                </thead>
-                <tbody>
-                  {Array.from({length:18},(_,h) => (
-                    <tr key={h} style={h===8?{borderBottom:"2px solid #d1d5db"}:{}}>
-                      <td style={{position:"sticky",left:0,zIndex:1,backgroundColor:"#fff",padding:"3px 6px",fontSize:12,fontWeight:700,color:"#374151",borderBottom:"1px solid #f3f4f6"}}>H{h+1}</td>
-                      <td style={{padding:"3px 4px",fontSize:11,color:"#9ca3af",textAlign:"center",borderBottom:"1px solid #f3f4f6"}}>{COURSE.pars[h]}</td>
-                      {selected.map(pid => (
-                        <td key={pid} style={{padding:"3px 3px",borderBottom:"1px solid #f3f4f6"}}>
-                          <input type="number" inputMode="numeric" min="1" max="15"
-                            value={(grid[pid] || [])[h] || ""}
-                            onChange={e=>setCell(pid, h, e.target.value)}
-                            placeholder="-"
-                            style={{width:"100%",boxSizing:"border-box",padding:"8px 2px",textAlign:"center",fontSize:16,fontWeight:700,
-                              border:"1px solid #d1d5db",borderRadius:6,minHeight:40,
-                              color: (grid[pid]||[])[h] ? scoreColor(parseInt((grid[pid]||[])[h]), COURSE.pars[h]) : "#9ca3af"}} />
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                  <tr style={{backgroundColor:"#f9fafb"}}>
-                    <td style={{position:"sticky",left:0,zIndex:1,backgroundColor:"#f9fafb",padding:"8px 6px",fontSize:12,fontWeight:700,color:"#374151"}}>Golpes</td>
-                    <td style={{padding:"8px 4px",fontSize:12,fontWeight:700,color:"#6b7280",textAlign:"center"}}>{PAR_TOTAL}</td>
-                    {selected.map(pid => <td key={pid} style={{padding:"8px 4px",textAlign:"center",fontSize:15,fontWeight:700,color:"#1a472a"}}>{colTotal(pid) || "-"}</td>)}
-                  </tr>
-                  <tr style={{backgroundColor:"#f9fafb"}}>
-                    <td style={{position:"sticky",left:0,zIndex:1,backgroundColor:"#f9fafb",padding:"6px",fontSize:11,color:"#6b7280"}}>vs Par</td><td />
-                    {selected.map(pid => { const v = colVsPar(pid);
-                      return <td key={pid} style={{padding:"6px 4px",textAlign:"center",fontSize:12,fontWeight:700,color: v>0?"#ef4444":"#22c55e"}}>{v>0?"+":""}{v}</td>; })}
-                  </tr>
-                  <tr style={{backgroundColor:"#f9fafb"}}>
-                    <td style={{position:"sticky",left:0,zIndex:1,backgroundColor:"#f9fafb",padding:"6px",fontSize:11,color:"#6b7280"}}>Gross</td><td />
-                    {selected.map(pid => <td key={pid} style={{padding:"6px 4px",textAlign:"center",fontSize:12,fontWeight:700,color:"#4a6741"}}>{colGross(pid)} pts</td>)}
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div style={{fontSize:11,color:"#9ca3af",marginTop:8}}>💡 En el celular desliza la tabla hacia el lado para ver todas las columnas</div>
+            <h2 style={S.cardTitle}>Scores</h2>
+            <TecladoTarjeta sel={selected} grid={gridNum} nameOf={nameOf}
+              onSet={(pid, h, v) => setCell(pid, h, v === null ? "" : String(v))}
+              etiqueta={(pid) => chipRonda(roundOf(pid))}
+              resumen={<ResumenTarjeta sel={selected} grid={gridNum} nameOf={nameOf} hcpDe={hcpDe} />}
+              onListo={() => document.getElementById("guardar-tarjeta")?.scrollIntoView({ behavior: "smooth" })}
+              listoLabel="Listo ↓" listoActivo={selected.every(pid => (gridNum[pid] || []).every(v => v !== null))} />
           </div>
 
-          <div style={S.card}>
+          <div style={S.card} id="guardar-tarjeta">
             <h2 style={S.cardTitle}>📷 Foto de Respaldo (opcional)</h2>
             {selected.length > 1 && <p style={{fontSize:12,color:"#6b7280",marginTop:0}}>Una sola foto queda asociada a los {selected.length} jugadores.</p>}
             {photo ? (
@@ -3705,7 +4356,275 @@ function PhotoCleanup({ rounds, photoIndex }) {
   );
 }
 
-function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp2026, photoIndex, adminPin, saveAdminPin}) {
+// ======== TEMPORADAS (Config) ========
+// Abrir/editar una temporada: fechas, rondas, mejores N, HCP iniciales y reglamento.
+const REGLAS_HCP = [
+  { id: "menor", label: "Menor entre GP del año anterior y Federación" },
+  { id: "gp", label: "GP del año anterior" },
+  { id: "fed", label: "Federación" },
+  { id: "promedio", label: "Promedio entre GP y Federación" },
+];
+
+// HCP inicial según la regla. Sin GP (jugador nuevo): Federación × % de nuevos.
+function hcpInicialSegun(regla, gp, fed, pctNuevos) {
+  const g = gp === "" || gp == null || isNaN(Number(gp)) ? null : Number(gp);
+  const f = fed === "" || fed == null || isNaN(Number(fed)) ? null : Number(fed);
+  if (g == null && f == null) return null;
+  if (g == null) return Math.round(f * (Number(pctNuevos) || 100) / 100);
+  if (f == null) return g;
+  if (regla === "gp") return g;
+  if (regla === "fed") return f;
+  if (regla === "promedio") return Math.round((g + f) / 2);
+  return Math.min(g, f);
+}
+
+const REGLAMENTO_BASE_2026 = [
+  { titulo: "Socios", texto: "**Art. 1:** La Copa Grosspi es un campeonato entre socios del Club de Golf Lomas de La Dehesa. Su propósito es **cultivar la amistad y la camaradería**. Cualquier discusión deberá resolverse antes de llegar al hoyo 19.\n\n**Art. 2:** El socio deberá tener índice de la Federación Chilena de Golf vigente.\n\n**Art. 3:** Campeonato del [inicio] al [fin]. Premiación: [fecha].\n\n**Art. 4 - Comité Organizador:**\n\n- Presidente:\n- Tesorero:\n- Estadísticas:\n- Diversión:\n\n**Art. 5:** Nuevos socios requieren presentación por 4 integrantes, 3 juegos con diferentes jugadores, informe favorable, y HCP máximo 26 en Federación.\n\n**Art. 7:** La falta de caballerosidad será sancionada con eliminación del registro." },
+  { titulo: "Competencia", texto: "**Art. 8:** Acumulación de puntajes. **12 fechas**: 10 mensuales + 2 adicionales (a elección, máx 1 adicional por mes). En noviembre se puede jugar la fecha de diciembre.\n\nSe consideran las **7 mejores tarjetas** jugadas en el campeonato anual. Se eliminan hasta 5 de las peores.\n\nTarjeta válida: mínimo **3 jugadores Grosspi** presentes. Avisar antes de la salida vía chat oficial.\n\n**Art. 9:** 18 hoyos, **Stableford Neto**, competencia individual por fecha.\n\n**Art. 10 - Excepciones:**\n\n- Mulligan en hoyo 1 (no elegible)\n- Lie mejorado según estado de cancha (definido por Comité)\n- No hay \"dada\": la pelota debe entrar al hoyo\n\n**Art. 11:** Ranking anual = suma de puntos Stableford de las 7 mejores tarjetas (score neto).\n\n**Art. 13:** Premios para 1°, 2° y 3° lugar.\n\n**Copa del Picado:** Se juega el día de la premiación. Mejor neto gana (no puede ser top 3 del campeonato)." },
+  { titulo: "Handicap", texto: "**Art. 15:** HCP Grosspi = **36 - Puntos Gross** obtenidos en la fecha.\n\n- T1: HCP Inicial\n- T2: Promedio(Inicial, T1), con tope de +2 si sube\n- T3: Promedio(Inicial, T1, T2)\n- T4: Promedio de las 3 mejores (incluido Inicial)\n- T5: Promedio de las 3 mejores de las últimas 4 jugadas\n- T6+: Promedio de las 3 mejores de las últimas 5 jugadas\n\nJugadores nuevos (sin HCP Grosspi): parten con **Federación al 80%** en T1." },
+  { titulo: "Empates", texto: "**Art. 16:** Los empates se dirimen por:\n\n- Suma de las **mejores 3 tarjetas**\n- Si persiste, las **mejores 2 tarjetas**\n- Luego la **mejor tarjeta**\n- Si persiste aún, se define por moneda al aire." },
+  { titulo: "Cuotas", texto: "**Art. 14:** Cuota anual: **$[monto]**\n\nDestinos: compra de premios, comida anual, regalos/rifas.\n\nTodos pagan sin excepciones, independiente de si participan o asisten a la comida.\n\n**Art. 18:** Fondo extraprogramático: máx $300.000 para actividades con al menos 10 integrantes." },
+];
+
+function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, hcpPorAnio }) {
+  const anios = Object.keys(temporadas || {}).map(Number).filter(y => y >= 2027).sort((a, b) => b - a);
+  const siguiente = Math.max(2026, ...anios) + 1;
+  const [editando, setEditando] = useState(null); // año
+  if (editando) {
+    return <TemporadaEditor key={editando} year={editando} actual={temporadas?.[editando]} players={players} rounds={rounds}
+      hcpPorAnio={hcpPorAnio} saveTemporada={saveTemporada} onClose={() => setEditando(null)} />;
+  }
+  return (
+    <div style={S.card}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
+        <h2 style={{...S.cardTitle,margin:0}}>🗓️ Temporadas</h2>
+        <button style={{...S.btn,...S.btnP}} onClick={() => setEditando(siguiente)}>＋ Abrir temporada {siguiente}</button>
+      </div>
+      <p style={{fontSize:12,color:"#6b7280",margin:"0 0 10px"}}>
+        Cada temporada define fechas, rondas, cuántas tarjetas cuentan, los HCP iniciales y el reglamento. 2025 y 2026 quedan como están.
+      </p>
+      <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+        <th style={{...S.th,textAlign:"left"}}>Año</th><th style={S.th}>Fechas</th><th style={S.th}>Mejores</th><th style={S.th}>HCP</th><th style={S.th}>Reglamento</th><th style={S.th}></th>
+      </tr></thead><tbody>
+        {anios.map(y => {
+          const t = temporadas[y] || {};
+          return (
+            <tr key={y} style={S.tr}>
+              <td style={{...S.td,textAlign:"left",fontWeight:700}}>{y}</td>
+              <td style={{...S.td,fontSize:12}}>{t.inicio ? `${fmtFecha(t.inicio)} – ${fmtFecha(t.fin)}` : "—"}</td>
+              <td style={S.td}>{t.mejores || 7}</td>
+              <td style={S.td}>{Object.keys(t.hcp || {}).length} jug.</td>
+              <td style={S.td}>{(t.reglamento || []).length ? `${t.reglamento.length} cap.` : <span style={{color:"#b45309"}}>pendiente</span>}</td>
+              <td style={S.td}><button style={{...S.btn,...S.btnS,padding:"5px 12px"}} onClick={() => setEditando(y)}>Editar</button></td>
+            </tr>
+          );
+        })}
+        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#6b7280"}}>2026</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#6b7280",textAlign:"left"}}>Cerrada · configuración fija del reglamento 2026</td></tr>
+        <tr style={S.tr}><td style={{...S.td,textAlign:"left",fontWeight:700,color:"#6b7280"}}>2025</td><td colSpan={5} style={{...S.td,fontSize:12,color:"#6b7280",textAlign:"left"}}>Cerrada · datos históricos</td></tr>
+      </tbody></table></div>
+    </div>
+  );
+}
+
+function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTemporada, onClose }) {
+  const prev = year - 1;
+  // GP del año anterior = último HCP Grosspi de cada jugador en esa temporada
+  const gpPrev = useMemo(() => {
+    const yr = rounds.filter(r => roundYear(r) === prev).sort((a, b) => new Date(a.date) - new Date(b.date));
+    if (!yr.length) return {};
+    const base = prev >= 2027 ? (hcpPorAnio[prev] || {}) : (hcpPorAnio[2026] || {});
+    const rk = computeRankingsFromRounds(players, yr, prev, conTemporadas(base, hcpPorAnio));
+    return Object.fromEntries(rk.filter(r => r.currentHcp != null).map(r => [r.id, r.currentHcp]));
+  }, [rounds, prev, players, hcpPorAnio]);
+
+  const [d, setD] = useState(() => ({
+    inicio: actual?.inicio || `${year}-03-01`,
+    fin: actual?.fin || `${year}-12-06`,
+    premiacion: actual?.premiacion || `${year}-12-10`,
+    mejores: String(actual?.mejores ?? 7),
+    minJugadores: String(actual?.minJugadores ?? 3),
+    cuota: actual?.cuota || "",
+    rondas: (actual?.rondas?.length ? actual.rondas : ROUND_NAMES).join("\n"),
+    reglaHcp: actual?.reglaHcp || "menor",
+    pctNuevos: String(actual?.pctNuevos ?? 80),
+  }));
+  const [filas, setFilas] = useState(() => Object.fromEntries(players.map(p => {
+    const h = actual?.hcp?.[p.id];
+    const calc = h ? hcpInicialSegun(actual?.reglaHcp || "menor", gpPrev[p.id], h.fed, actual?.pctNuevos ?? 80) : null;
+    return [p.id, { fed: h?.fed != null ? String(h.fed) : "", manual: h && h.inicial != null && h.inicial !== calc ? String(h.inicial) : "", incluir: actual ? !!h : true }];
+  })));
+  const [caps, setCaps] = useState(() => actual?.reglamento?.length ? actual.reglamento : []);
+  const [tab, setTab] = useState("datos");
+  const [msg, setMsg] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  const set = (k, v) => setD(x => ({ ...x, [k]: v }));
+  const setFila = (pid, k, v) => setFilas(f => ({ ...f, [pid]: { ...f[pid], [k]: v } }));
+  const calculado = (pid) => hcpInicialSegun(d.reglaHcp, gpPrev[pid], filas[pid]?.fed, d.pctNuevos);
+  const inicialDe = (pid) => {
+    const m = filas[pid]?.manual;
+    return m !== "" && m != null && !isNaN(Number(m)) ? Number(m) : calculado(pid);
+  };
+  const incluidos = players.filter(p => filas[p.id]?.incluir);
+  const sinHcp = incluidos.filter(p => inicialDe(p.id) == null);
+
+  const guardar = async () => {
+    setMsg(null);
+    const mejores = Number(d.mejores), minJ = Number(d.minJugadores);
+    if (!(mejores > 0)) { setMsg({ type: "err", text: "Indica cuántas tarjetas cuentan." }); setTab("datos"); return; }
+    const rondas = d.rondas.split("\n").map(x => x.trim()).filter(Boolean);
+    if (!rondas.length) { setMsg({ type: "err", text: "Falta la lista de rondas." }); setTab("datos"); return; }
+    if (sinHcp.length && !confirm(`${sinHcp.length} jugador(es) sin HCP inicial: ${sinHcp.map(p => p.name).join(", ")}. Partirán en 20. ¿Guardar igual?`)) { setTab("hcp"); return; }
+    const hcp = {};
+    incluidos.forEach(p => {
+      const ini = inicialDe(p.id);
+      if (ini == null) return;
+      const fed = filas[p.id].fed;
+      hcp[p.id] = { gp: gpPrev[p.id] ?? null, fed: fed === "" ? null : Number(fed), inicial: ini };
+    });
+    const data = {
+      year, inicio: d.inicio, fin: d.fin, premiacion: d.premiacion,
+      mejores, minJugadores: minJ > 0 ? minJ : 3, cuota: d.cuota.trim(), rondas,
+      reglaHcp: d.reglaHcp, pctNuevos: Number(d.pctNuevos) || 80, hcp,
+      reglamento: caps.filter(c => (c.titulo || "").trim() || (c.texto || "").trim()).map(c => ({ titulo: (c.titulo || "").trim(), texto: c.texto || "" })),
+      actualizada: new Date().toISOString(),
+    };
+    setSaving(true);
+    try {
+      await saveTemporada(year, data);
+      setMsg({ type: "ok", text: `Temporada ${year} guardada.` });
+    } catch (e) {
+      setMsg({ type: "err", text: e.message === "TIMEOUT" ? "Sin confirmación del servidor (¿sin señal?). Quedó en este teléfono; no cierres la app." : "No se pudo guardar: " + e.message });
+    } finally { setSaving(false); }
+  };
+
+  const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
+  const lbl = (t) => <label style={{...S.label,marginTop:10}}>{t}</label>;
+  return (
+    <div style={S.card}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:8}}>
+        <h2 style={{...S.cardTitle,margin:0}}>🗓️ Temporada {year}{actual ? "" : " · nueva"}</h2>
+        <button style={{...S.btn,...S.btnS,padding:"6px 12px"}} onClick={onClose}>← Volver</button>
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
+        {[["datos","1 · Datos"],["hcp","2 · HCP iniciales"],["reglamento","3 · Reglamento"]].map(([k,l]) => (
+          <button key={k} style={{...S.chip,...(tab===k?chipOn:{})}} onClick={()=>setTab(k)}>{l}</button>
+        ))}
+      </div>
+
+      {tab === "datos" && (
+        <div style={{maxWidth:520}}>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}>
+            <div>{lbl("Inicio")}<input type="date" style={S.input} value={d.inicio} onChange={e=>set("inicio",e.target.value)} /></div>
+            <div>{lbl("Fin")}<input type="date" style={S.input} value={d.fin} onChange={e=>set("fin",e.target.value)} /></div>
+            <div>{lbl("Premiación")}<input type="date" style={S.input} value={d.premiacion} onChange={e=>set("premiacion",e.target.value)} /></div>
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}>
+            <div>{lbl("Tarjetas que cuentan")}<input inputMode="numeric" style={S.input} value={d.mejores} onChange={e=>set("mejores",e.target.value.replace(/\D/g,""))} /></div>
+            <div>{lbl("Mín. jugadores por tarjeta")}<input inputMode="numeric" style={S.input} value={d.minJugadores} onChange={e=>set("minJugadores",e.target.value.replace(/\D/g,""))} /></div>
+            <div>{lbl("Cuota anual")}<input style={S.input} placeholder="$100.000" value={d.cuota} onChange={e=>set("cuota",e.target.value)} /></div>
+          </div>
+          {lbl("Rondas (una por línea, en orden)")}
+          <textarea style={{...S.input,minHeight:200,fontFamily:"inherit"}} value={d.rondas} onChange={e=>set("rondas",e.target.value)} />
+          <div style={{fontSize:11,color:"#6b7280",marginTop:4}}>El nombre debe incluir el mes (p. ej. "T1 - Marzo") para que la carga sugiera la ronda según la fecha.</div>
+        </div>
+      )}
+
+      {tab === "hcp" && (
+        <>
+          <div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"flex-end",marginBottom:10}}>
+            <div style={{flex:"1 1 260px"}}>{lbl("Regla del HCP inicial")}
+              <select style={S.input} value={d.reglaHcp} onChange={e=>set("reglaHcp",e.target.value)}>
+                {REGLAS_HCP.map(r => <option key={r.id} value={r.id}>{r.label.replace("año anterior", String(prev))}</option>)}
+              </select>
+            </div>
+            <div style={{width:150}}>{lbl("Nuevos: % de Federación")}<input inputMode="numeric" style={S.input} value={d.pctNuevos} onChange={e=>set("pctNuevos",e.target.value.replace(/\D/g,""))} /></div>
+          </div>
+          <div style={{fontSize:12,color:"#6b7280",marginBottom:8}}>
+            GP {prev} = último HCP Grosspi del año (se calcula solo). Ingresa la Federación; la columna Inicial se calcula con la regla y se puede corregir a mano.
+          </div>
+          <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+            <th style={S.th}></th><th style={{...S.th,textAlign:"left"}}>Jugador</th><th style={S.th}>GP {prev}</th><th style={S.th}>Fed</th><th style={{...S.th,color:"#1a472a"}}>Inicial {year}</th>
+          </tr></thead><tbody>
+            {players.map(p => {
+              const f = filas[p.id] || {};
+              const ini = inicialDe(p.id);
+              return (
+                <tr key={p.id} style={{...S.tr,opacity:f.incluir?1:0.45}}>
+                  <td style={S.td}><input type="checkbox" checked={!!f.incluir} onChange={e=>setFila(p.id,"incluir",e.target.checked)} style={{width:18,height:18}} title="Juega esta temporada" /></td>
+                  <td style={{...S.td,textAlign:"left",fontWeight:600,whiteSpace:"normal"}}>{p.name}</td>
+                  <td style={S.td}>{gpPrev[p.id] ?? <span style={{color:"#9ca3af"}}>nuevo</span>}</td>
+                  <td style={S.td}><input inputMode="numeric" value={f.fed || ""} disabled={!f.incluir} onChange={e=>setFila(p.id,"fed",e.target.value.replace(/[^0-9]/g,""))} style={{...S.input,width:56,padding:"6px",textAlign:"center"}} /></td>
+                  <td style={S.td}>
+                    <input inputMode="numeric" value={f.manual !== "" ? f.manual : (ini ?? "")} disabled={!f.incluir}
+                      onChange={e=>setFila(p.id,"manual",e.target.value.replace(/[^0-9]/g,""))}
+                      style={{...S.input,width:56,padding:"6px",textAlign:"center",fontWeight:700,color:"#1a472a",borderColor:f.manual!==""?"#f59e0b":"#d1d5db"}} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody></table></div>
+          <div style={{fontSize:11,color:"#6b7280",marginTop:6}}>Borde naranjo = valor corregido a mano. Desmarca a quien no juega {year}.</div>
+        </>
+      )}
+
+      {tab === "reglamento" && (
+        <>
+          {caps.length === 0 && (
+            <div style={{fontSize:13,color:"#374151",marginBottom:10}}>
+              Aún no hay reglamento {year}. Puedes partir del de 2026 y editarlo cuando el Comité lo apruebe.
+              <div style={{marginTop:8}}><button style={{...S.btn,...S.btnS}} onClick={()=>setCaps(REGLAMENTO_BASE_2026.map(c=>({...c})))}>Usar reglamento 2026 como base</button></div>
+            </div>
+          )}
+          {caps.map((c, i) => (
+            <div key={i} style={{border:"1px solid #e5e7eb",borderRadius:8,padding:10,marginBottom:8}}>
+              <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}>
+                <input style={{...S.input,fontWeight:700}} value={c.titulo} placeholder="Título del capítulo" onChange={e=>setCaps(cs=>cs.map((x,j)=>j===i?{...x,titulo:e.target.value}:x))} />
+                <button style={{...S.btn,...S.btnS,padding:"6px 10px",color:"#b91c1c"}} onClick={()=>confirm(`¿Quitar el capítulo "${c.titulo}"?`) && setCaps(cs=>cs.filter((_,j)=>j!==i))}>✕</button>
+              </div>
+              <textarea style={{...S.input,minHeight:140,fontFamily:"inherit",lineHeight:1.5}} value={c.texto} onChange={e=>setCaps(cs=>cs.map((x,j)=>j===i?{...x,texto:e.target.value}:x))} />
+            </div>
+          ))}
+          <button style={{...S.btn,...S.btnS}} onClick={()=>setCaps(cs=>[...cs,{titulo:"",texto:""}])}>＋ Capítulo</button>
+          <div style={{fontSize:11,color:"#6b7280",marginTop:8}}>Formato: línea en blanco = nuevo párrafo · "- " al inicio = viñeta · **texto** = negrita.</div>
+        </>
+      )}
+
+      {msg && <div style={{marginTop:12,padding:"10px 14px",borderRadius:8,fontSize:13,fontWeight:600,backgroundColor:msg.type==="ok"?"#f0fdf4":"#fef2f2",color:msg.type==="ok"?"#166534":"#991b1b"}}>{msg.text}</div>}
+      <div style={{display:"flex",gap:8,marginTop:14,alignItems:"center",flexWrap:"wrap"}}>
+        <button style={{...S.btn,...S.btnP,padding:"12px 20px",opacity:saving?0.5:1}} disabled={saving} onClick={guardar}>{saving ? "Guardando…" : `💾 Guardar temporada ${year}`}</button>
+        <span style={{fontSize:12,color:"#6b7280"}}>{incluidos.length} jugadores · {sinHcp.length ? `${sinHcp.length} sin HCP inicial` : "todos con HCP inicial"}</span>
+      </div>
+    </div>
+  );
+}
+
+function ModoPruebaCard() {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  return (
+    <div style={{...S.card,borderLeft:`4px solid ${MODO_PRUEBA ? "#7c3aed" : "#d1d5db"}`}}>
+      <h2 style={S.cardTitle}>🧪 Modo prueba</h2>
+      {MODO_PRUEBA ? (
+        <>
+          <p style={{fontSize:13,color:"#374151",marginTop:0}}>Este teléfono está usando una <b>copia de prueba</b>. Lo que se cargue o borre aquí no afecta la app real.</p>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+            <button style={{...S.btn,...S.btnP,backgroundColor:"#7c3aed"}} onClick={salirModoPrueba}>Volver a los datos reales</button>
+            <button style={{...S.btn,...S.btnS}} disabled={busy} onClick={async()=>{ if(!confirm("¿Rehacer la copia de prueba con los datos reales de hoy? Se pierde lo cargado en prueba.")) return; setBusy(true); setErr(null); try { await activarModoPrueba(); } catch(e) { setErr(e.message); setBusy(false); } }}>{busy ? "Copiando…" : "Rehacer copia"}</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p style={{fontSize:13,color:"#374151",marginTop:0}}>Copia los datos reales (sin fotos) a una zona de prueba y deja este teléfono trabajando ahí. Sirve para probar la temporada 2027 o la carga de tarjetas sin tocar la app que ven todos.</p>
+          <button style={{...S.btn,...S.btnS,borderColor:"#7c3aed",color:"#7c3aed"}} disabled={busy} onClick={async()=>{ setBusy(true); setErr(null); try { await activarModoPrueba(); } catch(e) { setErr(e.message); setBusy(false); } }}>{busy ? "Copiando…" : "Activar modo prueba en este teléfono"}</button>
+        </>
+      )}
+      {err && <div style={{fontSize:12,color:"#991b1b",marginTop:8}}>No se pudo: {err === "TIMEOUT" ? "sin respuesta del servidor" : err}</div>}
+    </div>
+  );
+}
+
+function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp2026, photoIndex, adminPin, saveAdminPin, temporadas, saveTemporada, hcpPorAnio}) {
   const resetToDefault = async () => {
     if (!confirm("¿Restaurar datos originales del Excel 2025?")) return;
     await loadHistoric2025(); // el histórico vive fuera del bundle
@@ -3825,6 +4744,8 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
   return (
     <div style={S.view}>
       <div style={S.hdr}><h1 style={S.title}>Configuración</h1></div>
+      <TemporadasAdmin players={players} rounds={rounds} temporadas={temporadas || {}} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio || {2026: hcp2026}} />
+      <ModoPruebaCard />
       <div style={S.card}>
         <h2 style={S.cardTitle}>Cancha</h2>
         <p style={{color:"#6b7280",fontSize:13}}>Las Lomas de La Dehesa · Par {PAR_TOTAL}</p>
@@ -4003,7 +4924,77 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
 
 
 // ======== REGLAMENTO ========
-function Reglamento({hcp2026, saveHcp2026, isAdmin}) {
+// Texto simple: párrafos separados por línea en blanco, "- " para viñetas y **negrita**
+function TextoReglamento({ texto }) {
+  const negrita = (t) => String(t).split(/(\*\*[^*]+\*\*)/g).map((x, i) =>
+    x.startsWith("**") && x.endsWith("**") ? <b key={i}>{x.slice(2, -2)}</b> : <React.Fragment key={i}>{x}</React.Fragment>);
+  return (
+    <div style={S.regText}>
+      {String(texto || "").split(/\n\s*\n/).map((bloque, i) => {
+        const lineas = bloque.split("\n").filter(l => l.trim());
+        if (lineas.length && lineas.every(l => /^\s*-\s+/.test(l))) {
+          return <ul key={i} style={{margin:"0 0 10px",paddingLeft:20}}>{lineas.map((l, j) => <li key={j}>{negrita(l.replace(/^\s*-\s+/, ""))}</li>)}</ul>;
+        }
+        return <p key={i}>{lineas.map((l, j) => <React.Fragment key={j}>{j > 0 && <br/>}{negrita(l)}</React.Fragment>)}</p>;
+      })}
+    </div>
+  );
+}
+
+function Reglamento({ hcp2026, saveHcp2026, isAdmin, year, temporada }) {
+  const caps = Array.isArray(temporada?.reglamento) ? temporada.reglamento.filter(c => c && (c.titulo || c.texto)) : [];
+  const [sec, setSec] = useState(0);
+  if (year >= 2027 && caps.length) {
+    const hcpT = temporada?.hcp || {};
+    const filas = Object.entries(hcpT).map(([pid, h]) => ({ pid, ...h, name: INIT_PLAYERS.find(x => x.id === pid)?.name })).filter(f => f.name || f.pid);
+    const secciones = [...caps.map((c, i) => ({ id: i, label: c.titulo || `Capítulo ${i + 1}` })), { id: "hcp", label: `HCP ${year}` }];
+    return (
+      <div style={S.view}>
+        <div style={S.hdr}><h1 style={S.title}>Reglamento Copa Grosspi {year}</h1></div>
+        <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:16}}>
+          {secciones.map(x => (
+            <button key={x.id} style={{...S.chip,...(sec===x.id?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}} onClick={()=>setSec(x.id)}>{x.label}</button>
+          ))}
+        </div>
+        {sec === "hcp" ? (
+          <div style={S.card}>
+            <h2 style={S.cardTitle}>Handicaps Iniciales {year}</h2>
+            <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
+              <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th>
+              <th style={S.th}>GP {year - 1}</th><th style={S.th}>Fed</th><th style={{...S.th,color:"#1a472a"}}>Inicial {year}</th>
+            </tr></thead><tbody>
+              {filas.sort((a, b) => (a.inicial ?? 99) - (b.inicial ?? 99)).map((f, i) => (
+                <tr key={f.pid} style={S.tr}>
+                  <td style={S.td}>{i + 1}</td>
+                  <td style={{...S.td,textAlign:"left",fontWeight:500}}>{f.name || f.pid}</td>
+                  <td style={S.td}>{f.gp ?? "—"}</td><td style={S.td}>{f.fed ?? "—"}</td>
+                  <td style={{...S.td,fontWeight:700,color:"#1a472a"}}>{f.inicial}</td>
+                </tr>
+              ))}
+            </tbody></table></div>
+          </div>
+        ) : (
+          <div style={S.card}>
+            <h2 style={S.cardTitle}>{caps[sec]?.titulo}</h2>
+            <TextoReglamento texto={caps[sec]?.texto} />
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <>
+      {year >= 2027 && (
+        <div style={{...S.card,maxWidth:960,borderLeft:"4px solid #f59e0b",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
+          El reglamento {year} aún no está cargado. Se muestra el de 2026.
+        </div>
+      )}
+      <Reglamento2026 hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} />
+    </>
+  );
+}
+
+function Reglamento2026({hcp2026, saveHcp2026, isAdmin}) {
   const [section, setSection] = useState("general");
   const sections = [
     {id:"general",label:"General"},
@@ -4514,6 +5505,7 @@ function PicadoNuevaEdicion({ ediciones, onCreate, onCancel }) {
 // 1) quiénes van en la tarjeta (en el orden de la tarjeta)  2) teclado hoyo a hoyo  3) revisión y guardar
 // El borrador queda en el teléfono por si se bloquea la pantalla o se recarga la página.
 function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado, onExit }) {
+  useModoCarga();
   const draftKey = `grosspi:picadoDraft:${year}`;
   const vacio = () => Array(18).fill(null);
   const scoresEd = ed?.scores || {};
@@ -4851,7 +5843,7 @@ const S = {
   yearBtn:{flex:1,padding:"6px 8px",borderRadius:6,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#7a9a7a",fontSize:12,fontWeight:600,cursor:"pointer",textAlign:"center",transition:"all 0.15s"},
   yearBtnActive:{backgroundColor:"#4a7a4a",color:"#fff",borderColor:"#4a7a4a"},
   footLabel:{fontSize:11,color:"#7a9a7a"},
-  main:{flex:1,marginLeft:230,padding:"20px 28px",maxWidth:1100},
+  main:{flex:1,minWidth:0,marginLeft:230,padding:"20px 28px",maxWidth:1100},
   view:{maxWidth:960},
   hdr:{marginBottom:20},
   title:{fontSize:24,fontWeight:800,letterSpacing:"-0.03em",color:"#0f1f0f",margin:0},
@@ -4906,14 +5898,21 @@ if (typeof document !== "undefined") {
 
   /* ── Desktop ── */
   .grosspi-hamburger { display: none !important; }
+  .grosspi-topbar, .grosspi-bottomnav, .grosspi-fab, .solo-movil { display: none !important; }
 
-  /* ── Mobile ── */
+  /* ── Mobile: barra superior, barra inferior y botón de tarjeta ── */
   @media (max-width: 768px) {
-    .grosspi-hamburger { display: flex !important; }
     .grosspi-nav { transform: translateX(-100%); }
     .grosspi-nav.open { transform: translateX(0); }
     .mob-overlay { display: block !important; }
-    main { margin-left: 0 !important; padding: 56px 12px 24px !important; }
+    main { margin-left: 0 !important; padding: 66px 12px 96px !important; }
+    .grosspi-topbar, .grosspi-bottomnav { display: flex !important; }
+    .grosspi-fab, .solo-movil { display: block !important; }
+    .solo-escritorio { display: none !important; }
+    .banner-prueba { top: 58px !important; }
+    .adjunta-sticky { top: 60px !important; }
+    body.cargando .grosspi-bottomnav, body.cargando .grosspi-fab { display: none !important; }
+    body.cargando main { padding-bottom: 16px !important; }
   }
 
   button:hover { opacity: 0.88; }
