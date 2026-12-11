@@ -605,6 +605,7 @@ export default function App() {
     setRole(null);
     lsSet(LS.role, null);
     setView("dashboard");
+    setMenuOpen(false);
   };
 
   useEffect(() => {
@@ -779,12 +780,62 @@ export default function App() {
   }, []);
 
 
+  // Navegación con historial del navegador: el "atrás" del teléfono vuelve a la pantalla anterior
+  // en vez de salir de la app. El menú lateral abierto también es un paso del historial.
+  const menuRef = useRef(false);
+  useEffect(() => { menuRef.current = menuOpen; }, [menuOpen]);
+  const estadoRef = useRef({ view: "dashboard" });
+  // Next.js recarga la página si el estado del historial no trae su propia marca: se conserva y
+  // lo de la app va aparte, en __grosspi
+  const hs = (st) => ({ ...(window.history.state || {}), __grosspi: st });
+  const leerHs = (state) => state?.__grosspi || null;
   const nav = (v, extra={}) => {
     if (extra.pid) setSelPlayer(extra.pid);
     if (extra.rid) setSelRound(extra.rid);
     setView(v);
+    const st = { view: v, pid: extra.pid ?? selPlayer, rid: extra.rid ?? selRound };
+    estadoRef.current = st;
+    try {
+      if (menuRef.current && leerHs(window.history.state)?.menu) window.history.replaceState(hs(st), "");
+      else window.history.pushState(hs(st), "");
+    } catch {}
     setMenuOpen(false);
+    window.scrollTo(0, 0);
   };
+  const abrirMenu = () => {
+    setMenuOpen(true);
+    try { window.history.pushState(hs({ ...estadoRef.current, menu: true }), ""); } catch {}
+  };
+  const cerrarMenu = () => {
+    if (leerHs(window.history.state)?.menu) window.history.back();
+    else setMenuOpen(false);
+  };
+  useEffect(() => {
+    try { window.history.replaceState(hs(estadoRef.current), ""); } catch {}
+    const onPop = (e) => {
+      // Cargando una tarjeta: confirmar antes de salir para no perder lo ingresado
+      if (document.body.classList.contains("cargando") && !window.confirm("¿Salir sin guardar la tarjeta?")) {
+        try { window.history.pushState(hs(estadoRef.current), ""); } catch {}
+        return;
+      }
+      const st = leerHs(e.state) || { view: "dashboard" };
+      setMenuOpen(!!st.menu);
+      if (st.view) {
+        setView(st.view);
+        if (st.pid) setSelPlayer(st.pid);
+        if (st.rid) setSelRound(st.rid);
+        estadoRef.current = { view: st.view, pid: st.pid, rid: st.rid };
+      }
+      if (!st.menu) window.scrollTo(0, 0);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  // Con el menú abierto no se desplaza la página de fondo
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.body.style.overflow = menuOpen ? "hidden" : "";
+  }, [menuOpen]);
 
   // Available years from rounds
   const availableYears = useMemo(() => {
@@ -916,7 +967,12 @@ export default function App() {
     <div style={S.app}>
       {/* Celular: barra superior con el año, barra inferior y botón de tarjeta */}
       <div className="grosspi-topbar" style={{position:"fixed",top:0,left:0,right:0,height:54,zIndex:940,backgroundColor:"#1a2e1a",color:"#fff",alignItems:"center",gap:10,padding:"0 12px"}}>
-        <img src={LOGO_SRC} alt="" style={{width:32,height:32,borderRadius:7,objectFit:"cover"}} />
+        {["player-detail","round-detail"].includes(view) ? (
+          <button onClick={() => window.history.length > 1 ? window.history.back() : nav(view === "round-detail" ? "rounds" : "ranking")} aria-label="Volver"
+            style={{width:36,height:36,borderRadius:8,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#fff",fontSize:18,cursor:"pointer"}}>←</button>
+        ) : (
+          <img src={LOGO_SRC} alt="" onClick={() => nav("dashboard")} style={{width:32,height:32,borderRadius:7,objectFit:"cover",cursor:"pointer"}} />
+        )}
         <b style={{flex:1,fontSize:16}}>Copa Grosspi</b>
         <select value={year} onChange={e=>setYear(Number(e.target.value))} aria-label="Año"
           style={{backgroundColor:"#2d4a2d",color:"#fff",border:"none",borderRadius:14,padding:"5px 10px",fontSize:13,fontWeight:700}}>
@@ -929,7 +985,7 @@ export default function App() {
             ? !["dashboard","ranking","rounds","round-detail","picado","player-detail"].includes(view)
             : id === view || (id === "rounds" && view === "round-detail") || (id === "ranking" && view === "player-detail");
           return (
-            <button key={id} onClick={() => id === "__mas" ? setMenuOpen(true) : nav(id)}
+            <button key={id} onClick={() => id === "__mas" ? (menuOpen ? cerrarMenu() : abrirMenu()) : nav(id)}
               style={{flex:1,border:"none",background:"none",padding:"8px 0 9px",color:activa?"#1a472a":"#7a8a7a",fontWeight:activa?700:500,fontSize:10,cursor:"pointer"}}>
               <span style={{display:"block",fontSize:19,lineHeight:"22px",filter:activa?"none":"grayscale(0.6)"}}>{ic}</span>{lb}
               {id === "__mas" && isAdmin && pending.length > 0 && <span style={{marginLeft:3,backgroundColor:"#ef4444",color:"#fff",borderRadius:8,fontSize:9,padding:"0 5px"}}>{pending.length}</span>}
@@ -957,7 +1013,7 @@ export default function App() {
       {/* Dark overlay — tap to close menu on mobile */}
       {menuOpen && (
         <div
-          onClick={() => setMenuOpen(false)}
+          onClick={cerrarMenu}
           style={{position:"fixed",inset:0,backgroundColor:"rgba(0,0,0,0.45)",zIndex:999,display:"none"}}
           className="mob-overlay"
         />
@@ -968,11 +1024,17 @@ export default function App() {
         style={S.sidebar}
         className={`grosspi-nav${menuOpen ? " open" : ""}`}
       >
-        <div style={S.logoWrap}>
+        {/* Celular: encabezado compacto con cerrar (el año y las secciones principales están en las barras) */}
+        <div className="solo-movil-flex" style={{alignItems:"center",justifyContent:"space-between",padding:"14px 14px 10px 18px",borderBottom:"1px solid #2d4a2d"}}>
+          <span style={{fontSize:13,fontWeight:700,color:"#b0c8b0",letterSpacing:"0.06em",textTransform:"uppercase"}}>Más secciones</span>
+          <button onClick={cerrarMenu} aria-label="Cerrar menú"
+            style={{width:36,height:36,borderRadius:8,border:"1px solid #3d5a3d",backgroundColor:"transparent",color:"#e8f0e8",fontSize:18,cursor:"pointer"}}>✕</button>
+        </div>
+        <div style={S.logoWrap} className="solo-escritorio">
           <img src={LOGO_SRC} alt="Grosspi" style={S.logoImg} />
         </div>
         {/* Year selector */}
-        <div style={S.yearSelector}>
+        <div style={S.yearSelector} className="solo-escritorio-flex">
           {availableYears.map(y => (
             <button key={y} style={{...S.yearBtn, ...(year===y?S.yearBtnActive:{})}} onClick={() => setYear(y)}>
               {y}
@@ -981,7 +1043,8 @@ export default function App() {
         </div>
         <div style={S.navList}>
           {navItems.map(n => (
-            <button key={n.id} style={{...S.navBtn, ...(view===n.id?S.navActive:{})}} onClick={() => nav(n.id)}>
+            <button key={n.id} style={{...S.navBtn, ...(view===n.id?S.navActive:{})}} onClick={() => nav(n.id)}
+              className={["dashboard","ranking","rounds","picado"].includes(n.id) ? "nav-principal" : undefined}>
               <span style={{width:22,textAlign:"center"}}>{n.icon}</span>
               <span style={{flex:1}}>{n.label}</span>
               {n.id==="manual" && isAdmin && pending.length > 0 && (
@@ -1263,6 +1326,16 @@ async function compartirRonda(round, board) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
+// Columnas fijas al desplazar la tabla del ranking hacia el lado (posición y nombre)
+const FIJA_1 = { position: "sticky", left: 0, zIndex: 2, width: 36, minWidth: 36 };
+const FIJA_2 = { position: "sticky", left: 36, zIndex: 2, boxShadow: "6px 0 6px -6px rgba(0,0,0,0.15)" };
+// "T3 - Mayo" → "T3" · "Adicional 1" → "A1" (el nombre completo queda en el tooltip)
+function rondaCorta(m) {
+  const t = String(m || "");
+  if (/^adicional/i.test(t)) return "A" + (t.match(/\d+/)?.[0] || "");
+  return t.split(" - ")[0];
+}
+
 // ======== DASHBOARD ========
 function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares}) {
   const top5 = rankings.slice(0,5);
@@ -1326,10 +1399,10 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
         </div>
         <div style={S.tblWrap}>
           <table style={S.tbl}><thead><tr>
-            <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th>
+            <th style={{...S.th,...FIJA_1,backgroundColor:"#fff"}}>#</th><th style={{...S.th,...FIJA_2,textAlign:"left",backgroundColor:"#fff"}}>Jugador</th>
             <th style={{...S.th,color:"#b8860b"}} title="HCP actual (última ronda jugada)">HCP ★</th>
             <th style={S.th}>Tarj.</th>
-            {(months || dynamicMonths).map(m => <th key={m} style={{...S.th,fontSize:10}}>{m}</th>)}
+            {(months || dynamicMonths).map(m => <th key={m} title={m} style={{...S.th,fontSize:10,minWidth:34}}>{rondaCorta(m)}</th>)}
             <th style={{...S.th,borderLeft:"2px solid #d1d5db"}}>PTS</th><th style={S.th}>Prom</th>
           </tr></thead>
           <tbody>
@@ -1338,10 +1411,10 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
               const displayHcp = p.currentHcp ?? (year >= 2026 ? (hcp2026[p.id]?.inicial ?? p.handicap) : p.handicap);
               return (
                 <tr key={p.id} style={{...S.tr,cursor:"pointer"}} onClick={()=>nav("player-detail",{pid:p.id})}>
-                  <td style={S.td}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
+                  <td style={{...S.td,...FIJA_1,backgroundColor:"#fff"}}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
                     {i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1}
                   </span></td>
-                  <td style={{...S.td,textAlign:"left",fontWeight:600,whiteSpace:"nowrap"}}>{p.name}</td>
+                  <td style={{...S.td,...FIJA_2,textAlign:"left",fontWeight:600,whiteSpace:"nowrap",backgroundColor:"#fff"}}>{p.name}</td>
                   <td style={{...S.td,fontWeight:700,color:"#b8860b"}}>{displayHcp}</td>
                   <td style={S.td}>{p.tarjetas}</td>
                   {colMonths.map(m => {
@@ -1458,7 +1531,7 @@ function EditableScorecard({ entry: e, isAdmin, round, rid, allRounds, saveRound
   return (
     <tr>
       <td colSpan={isAdmin ? 7 : 6} style={{padding:"0 0 8px",backgroundColor:"#f8fdf8"}}>
-        <div style={{overflowX:"auto",padding:"8px 4px"}}>
+        <div className="sc-wrap" style={{overflowX:"auto",padding:"8px 4px"}}>
           <table style={{...S.tbl,fontSize:11}}>
             <thead><tr>
               <td style={{...S.tdS,fontWeight:700,color:"#6b7280",width:52}}>Hoyo</td>
@@ -1650,6 +1723,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                 if (!logs.length) return null;
                 const sorted = logs.map(l=>l.loadedAt).filter(Boolean).sort();
                 const last = sorted[sorted.length-1];
+                if (!last) return null;
                 const total = Object.keys(round.scores||{}).length;
                 const loaded = logs.length;
                 return (
@@ -1684,11 +1758,11 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
           <h2 style={{...S.cardTitle,margin:0}}>Leaderboard</h2>
           <span style={{fontSize:11,color:"#9ca3af"}}>Toca un jugador para ver su scorecard</span>
         </div>
-        <div style={S.tblWrap}><table style={S.tbl}><thead><tr>
-          <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th><th style={S.th}>HCP</th><th style={S.th}>Golpes</th>
-          <th style={{...S.th,color:"#4a6741"}}>Pts Neto</th><th style={S.th}>Pts Gross</th>
-          <th style={{...S.th,fontSize:11,color:"#9ca3af"}}>Jugado</th>
-          {isAdmin && <th style={{...S.th,fontSize:11,color:"#9ca3af"}}>Cargado</th>}
+        <div style={S.tblWrap}><table style={S.tbl} className="tabla-ronda"><thead><tr>
+          <th style={S.th}>#</th><th style={{...S.th,textAlign:"left"}}>Jugador</th><th style={S.th}>HCP</th><th style={S.th} className={isAdmin ? "col-sec" : undefined}>Golpes</th>
+          <th style={{...S.th,color:"#4a6741"}}>Neto</th><th style={S.th} className="col-sec">Gross</th>
+          <th style={{...S.th,fontSize:11,color:"#9ca3af"}} className="col-sec">Jugado</th>
+          {isAdmin && <th style={{...S.th,fontSize:11,color:"#9ca3af"}} className="col-sec">Cargado</th>}
           {isAdmin && <th style={S.th}></th>}
         </tr></thead><tbody>
           {board.map((e,i) => {
@@ -1702,20 +1776,20 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                   <td style={S.td}><span style={{...S.rank,...(i<3?S["rank"+i]:{})}}>
                     {i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1}
                   </span></td>
-                  <td style={{...S.td,textAlign:"left",fontWeight:600,color:isExpanded?"#1a472a":"inherit"}}>
-                    <span style={{marginRight:6}}>{isExpanded?"▼":"▶"}</span>{e.player.name}
+                  <td style={{...S.td,textAlign:"left",fontWeight:600,color:isExpanded?"#1a472a":"inherit",whiteSpace:"normal"}}>
+                    <span style={{marginRight:6,fontSize:10}}>{isExpanded?"▼":"▶"}</span>{e.player.name}
                   </td>
                   <td style={S.td}>{e.hcp ?? e.player.handicap}</td>
-                  <td style={S.td}>{e.totalStrokes}</td>
+                  <td style={S.td} className={isAdmin ? "col-sec" : undefined}>{e.totalStrokes}</td>
                   <td style={{...S.td,fontWeight:800,color:"#1a472a",fontSize:16}}>{e.netPts}</td>
-                  <td style={S.td}>{e.grossPts}</td>
+                  <td style={S.td} className="col-sec">{e.grossPts}</td>
                   {(() => {
                     const log = round.scores_log?.[e.player.id];
                     const playedDate = log?.playedAt || round.date || null;
                     const isExact = !!log?.playedAt;
                     if (isAdmin && editingPlayedAt === e.player.id) {
                       return (
-                        <td style={{...S.td}} onClick={ev => ev.stopPropagation()}>
+                        <td style={{...S.td}} className="col-sec" onClick={ev => ev.stopPropagation()}>
                           <input
                             type="date"
                             defaultValue={playedDate || ""}
@@ -1731,7 +1805,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                       );
                     }
                     return (
-                      <td
+                      <td className="col-sec"
                         style={{...S.td, fontSize:10, color: isExact ? "#6b7280" : "#9ca3af", whiteSpace:"nowrap", cursor: isAdmin ? "pointer" : "default"}}
                         onClick={isAdmin ? ev => { ev.stopPropagation(); setEditingPlayedAt(e.player.id); } : undefined}
                         title={isAdmin ? "Click para editar fecha de juego" : undefined}
@@ -1746,11 +1820,11 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                   })()}
                   {isAdmin && (() => {
                     const log = round.scores_log?.[e.player.id];
-                    if (!log) return <td style={{...S.td,fontSize:10,color:"#d1d5db"}}>—</td>;
+                    if (!log || !log.loadedAt) return <td className="col-sec" style={{...S.td,fontSize:10,color:"#d1d5db"}}>—</td>;
                     const d = new Date(log.loadedAt);
                     const label = d.toLocaleDateString("es-CL",{day:"numeric",month:"short"});
                     const icon = log.source === "pending" ? "📱" : "⌨️";
-                    return <td style={{...S.td,fontSize:10,color:"#6b7280",whiteSpace:"nowrap"}}>{icon} {label}</td>;
+                    return <td className="col-sec" style={{...S.td,fontSize:10,color:"#6b7280",whiteSpace:"nowrap"}}>{icon} {label}</td>;
                   })()}
                   {isAdmin && (
                     <td style={S.td}>
@@ -1871,9 +1945,9 @@ function Players({rankings, nav, year, hcp2026}) {
   return (
     <div style={S.view}>
       <div style={S.hdr}><h1 style={S.title}>Jugadores — {year}</h1></div>
-      <div style={S.playerGrid}>
+      <div style={S.playerGrid} className="grilla-jugadores">
         {rankings.map((p,i) => (
-          <div key={p.id} style={S.playerCard} onClick={()=>nav("player-detail",{pid:p.id})}>
+          <div key={p.id} style={S.playerCard} className="tarjeta-jugador" onClick={()=>nav("player-detail",{pid:p.id})}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"start"}}>
               <div style={S.avatar}>{p.name.charAt(0)}</div>
               <span style={{fontSize:12,color:"#9ca3af"}}>#{i+1}</span>
@@ -5870,7 +5944,7 @@ const S = {
   back:{border:"none",backgroundColor:"transparent",color:"#1a472a",fontWeight:600,fontSize:13,cursor:"pointer",padding:"0 0 12px"},
   roundRow:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"10px 12px",borderBottom:"1px solid #f3f4f6",cursor:"pointer",transition:"background-color 0.1s"},
   roundCard:{display:"flex",alignItems:"center",padding:"14px 16px",backgroundColor:"#fff",borderRadius:8,border:"1px solid #e5e7eb",marginBottom:6,cursor:"pointer",transition:"all 0.15s"},
-  playerGrid:{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(190px,1fr))",gap:10},
+  playerGrid:{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10},
   playerCard:{backgroundColor:"#fff",borderRadius:10,padding:14,border:"1px solid #e5e7eb",cursor:"pointer",transition:"all 0.15s"},
   avatar:{width:38,height:38,borderRadius:"50%",backgroundColor:"#d1fae5",color:"#1a472a",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,fontSize:16},
   chip:{padding:"6px 12px",borderRadius:18,border:"1px solid #d1d5db",backgroundColor:"#fff",fontSize:12,fontWeight:500,cursor:"pointer",transition:"all 0.15s"},
@@ -5898,7 +5972,8 @@ if (typeof document !== "undefined") {
 
   /* ── Desktop ── */
   .grosspi-hamburger { display: none !important; }
-  .grosspi-topbar, .grosspi-bottomnav, .grosspi-fab, .solo-movil { display: none !important; }
+  .grosspi-topbar, .grosspi-bottomnav, .grosspi-fab, .solo-movil, .solo-movil-flex { display: none !important; }
+  .solo-escritorio-flex { display: flex; }
 
   /* ── Mobile: barra superior, barra inferior y botón de tarjeta ── */
   @media (max-width: 768px) {
@@ -5908,7 +5983,15 @@ if (typeof document !== "undefined") {
     main { margin-left: 0 !important; padding: 66px 12px 96px !important; }
     .grosspi-topbar, .grosspi-bottomnav { display: flex !important; }
     .grosspi-fab, .solo-movil { display: block !important; }
-    .solo-escritorio { display: none !important; }
+    .solo-escritorio, .solo-escritorio-flex, .nav-principal, .col-sec { display: none !important; }
+    .solo-movil-flex { display: flex !important; }
+    .grosspi-nav { width: 82vw !important; max-width: 300px; }
+    .grosspi-nav button { padding-top: 12px !important; padding-bottom: 12px !important; font-size: 15px !important; }
+    .grilla-jugadores { grid-template-columns: 1fr 1fr !important; gap: 8px !important; }
+    .tabla-ronda th, .tabla-ronda td { padding-left: 3px !important; padding-right: 3px !important; }
+    .sc-wrap { max-width: calc(100vw - 58px); }
+    .tarjeta-jugador { padding: 10px !important; }
+    .tarjeta-jugador > div:last-child { gap: 10px !important; }
     .banner-prueba { top: 58px !important; }
     .adjunta-sticky { top: 60px !important; }
     body.cargando .grosspi-bottomnav, body.cargando .grosspi-fab { display: none !important; }
