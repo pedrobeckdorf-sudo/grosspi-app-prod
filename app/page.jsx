@@ -500,6 +500,13 @@ function LoginScreen({ onLogin }) {
   );
 }
 
+// "2026-03-21" se interpreta como medianoche UTC: en Chile se mostraría el día anterior.
+// Para mostrar fechas (no para calcular) se fija a mediodía local.
+function fechaLocal(d) {
+  const t = String(d || "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(t) ? new Date(t + "T12:00:00") : new Date(t);
+}
+
 // Helper: get year from a round
 function roundYear(r) {
   if (!r.date) return 2025;
@@ -966,7 +973,7 @@ export default function App() {
     {id:"stats",icon:"📊",label:"Estadísticas"},
     {id:"compare",icon:"⚔️",label:"Comparar"},
     {id:"picado",icon:"🍻",label:"Copa del Picado"},
-    {id:"manual",icon:"📝",label:"Cargar Ronda"},
+    {id:"manual",icon:"📝",label:isAdmin ? "Cargar Ronda" : "Enviar tarjeta"},
     {id:"reglamento",icon:"📜",label:"Reglamento"},
     ...(isAdmin ? [{id:"settings",icon:"⚙️",label:"Config"}] : []),
   ];
@@ -1165,12 +1172,12 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
             {open && (
               <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 8, margin: "0 0 8px" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {Object.entries(porRonda || {}).map(([rn, v]) => {
+                  {Object.entries(porRonda || {}).sort((a, b) => ordenRonda(a[0]) - ordenRonda(b[0])).map(([rn, v]) => {
                     const cuenta = cuentan ? cuentan.has(rn) : true;
                     return (
                       <span key={rn} style={{ fontSize: 11, borderRadius: 6, padding: "3px 6px",
                         backgroundColor: cuenta ? "#1a472a" : "#fff", color: cuenta ? "#fff" : "#6b7280", border: `1px solid ${cuenta ? "#1a472a" : "#d6dfd4"}` }}>
-                        {String(rn).split(" - ")[0].replace("Adicional", "Adic.")} {v}
+                        {rondaCorta(rn)} {v}
                       </span>
                     );
                   })}
@@ -1238,10 +1245,12 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
   const conTarjetas = rankings.filter(p => p.tarjetas > 0).length;
   const tercero = rankings[2];
   const dif = idx > 2 && tercero ? tercero.totalNet - me.totalNet : null;
-  const entradas = Object.entries(me.netByMonth || {});
+  const entradas = Object.entries(me.netByMonth || {}).sort((a, b) => ordenRonda(a[0]) - ordenRonda(b[0]));
   const maxV = Math.max(36, ...entradas.map(([, v]) => v));
   const descartadas = entradas.filter(([rn]) => me.best7NetLabels && !me.best7NetLabels.has(rn));
   const quedan = Math.max(0, rondasAnio(year).length - jugados);
+  const finTemp = temporadaDe(year)?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
+  const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
   return (
     <div style={{ ...S.card, borderTop: "4px solid #1a472a" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
@@ -1265,8 +1274,13 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
           <div style={{ fontSize: 12, color: "#4b5563" }}>{Math.min(jugados, n)} cuentan</div>
         </div>
         <div style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: 9 }}>
-          <div style={S.kpiLbl}>Faltan</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{quedan}</div>
-          <div style={{ fontSize: 12, color: "#4b5563" }}>fechas</div>
+          {cerrada ? <>
+            <div style={S.kpiLbl}>Promedio</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{me.avgNet ? me.avgNet.toFixed(1) : "—"}</div>
+            <div style={{ fontSize: 12, color: "#4b5563" }}>pts por tarjeta</div>
+          </> : <>
+            <div style={S.kpiLbl}>Faltan</div><div style={{ fontSize: 22, fontWeight: 800, color: "#1a472a" }}>{quedan}</div>
+            <div style={{ fontSize: 12, color: "#4b5563" }}>fechas</div>
+          </>}
         </div>
       </div>
       {entradas.length > 0 && (
@@ -1278,14 +1292,18 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
             })}
           </div>
           <div className="denso" style={{ display: "flex", gap: 4, fontSize: 10, color: "#374151", marginTop: 3 }}>
-            {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{String(rn).split(" - ")[0].replace("Adicional ", "A")}<br />{v}</span>)}
+            {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br />{v}</span>)}
           </div>
-          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${String(rn).split(" - ")[0]} (${v})`).join(", ")}</div>}
+          {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${rondaCorta(rn)} (${v})`).join(", ")}</div>}
         </div>
       )}
-      <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "12px", fontSize: 14 }} onClick={() => nav("manual")}>
-        {isAdmin ? "＋ Cargar tarjeta" : "＋ Enviar mi tarjeta"}
-      </button>
+      {cerrada ? (
+        <div style={{ marginTop: 12, fontSize: 13, color: "#4b5563", textAlign: "center" }}>Temporada {year} cerrada.</div>
+      ) : (
+        <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 12, padding: "12px", fontSize: 14 }} onClick={() => nav("manual")}>
+          {isAdmin ? "＋ Cargar tarjeta" : "＋ Enviar mi tarjeta"}
+        </button>
+      )}
     </div>
   );
 }
@@ -1358,17 +1376,33 @@ const FIJA_2 = { position: "sticky", left: 36, zIndex: 2, boxShadow: "6px 0 6px 
 // "T3 - Mayo" → "T3" · "Adicional 1" → "A1" (el nombre completo queda en el tooltip)
 function rondaCorta(m) {
   const t = String(m || "");
-  if (/^adicional/i.test(t)) return "A" + (t.match(/\d+/)?.[0] || "");
+  if (/^adic/i.test(t)) return "A" + (t.match(/\d+/)?.[0] || "");
   return t.split(" - ")[0];
 }
+// Orden de presentación de las rondas: T1…T10 (o Mar…Dic en 2025) y las adicionales al final.
+// Sólo ordena lo que se muestra; los puntos y las tarjetas que cuentan no cambian.
+const MESES_CORTOS = ["Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+function ordenRonda(label) {
+  const t = String(label || "");
+  const tn = t.match(/^T(\d+)/i);
+  if (tn) return Number(tn[1]);
+  const mi = MESES_CORTOS.indexOf(t);
+  if (mi >= 0) return mi + 1;
+  const ad = t.match(/^adic(?:ional)?\s*(\d+)/i);
+  if (ad) return 100 + Number(ad[1]);
+  return 50;
+}
+const ordenarRondas = (arr) => [...arr].sort((a, b) => ordenRonda(a) - ordenRonda(b));
 
 // ======== DASHBOARD ========
 function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
-  const months = year === 2025 ? ['Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'] : null;
+  const months = year === 2025
+    ? ordenarRondas([...new Set(['Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic', ...rankings.flatMap(p => Object.keys(p.netByMonth || {}))])])
+    : null;
   // For 2026+, get month labels from rankings' netByMonth keys
-  const dynamicMonths = year !== 2025 ? [...new Set(rankings.flatMap(p => Object.keys(p.netByMonth)))] : [];
+  const dynamicMonths = year !== 2025 ? ordenarRondas([...new Set(rankings.flatMap(p => Object.keys(p.netByMonth)))]) : [];
 
   return (
     <div style={S.view}>
@@ -1467,7 +1501,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
           return (
             <div key={r.id} style={S.roundRow} onClick={()=>nav("round-detail",{rid:r.id})}>
               <div><div style={{fontWeight:600,color:"#1a472a"}}>{r.name}</div>
-              <div style={{fontSize:12,color:"#6b7280"}}>{r.date ? new Date(r.date).toLocaleDateString("es-CL",{day:"numeric",month:"long",year:"numeric"}) : ""}</div></div>
+              <div style={{fontSize:12,color:"#6b7280"}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{day:"numeric",month:"long",year:"numeric"}) : ""}</div></div>
               <div style={{fontSize:13,color:"#6b7280"}}>{n} jugadores →</div>
             </div>
           );
@@ -1518,7 +1552,7 @@ function Rounds({rounds, players, nav, year, hcp2026, isAdmin, saveRounds, allRo
           <div key={r.id} style={{...S.roundCard, alignItems:"center"}} onClick={()=>nav("round-detail",{rid:r.id})}>
             <div style={{flex:1}}>
               <div style={{fontWeight:700,fontSize:15,color:"#1a472a"}}>{r.name}</div>
-              <div style={{fontSize:12,color:"#6b7280",marginTop:2}}>{r.date ? new Date(r.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long"}) : ""}</div>
+              <div style={{fontSize:12,color:"#6b7280",marginTop:2}}>{r.date ? fechaLocal(r.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long"}) : ""}</div>
               <div style={{fontSize:12,color:"#6b7280",marginTop:4}}>{n} jugadores{topName ? ` · 🏆 ${topName} (${topPts} pts neto)`:""}</div>
             </div>
             <div style={{display:"flex",alignItems:"center",gap:8}}>
@@ -1745,7 +1779,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
           <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
             <div>
               <h1 style={S.title}>{round.name}</h1>
-              <p style={S.sub}>{round.date ? new Date(round.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long",year:"numeric"}) : ""}</p>
+              <p style={S.sub}>{round.date ? fechaLocal(round.date).toLocaleDateString("es-CL",{weekday:"long",day:"numeric",month:"long",year:"numeric"}) : ""}</p>
               {isAdmin && round.scores_log && (() => {
                 const logs = Object.values(round.scores_log);
                 if (!logs.length) return null;
@@ -1840,7 +1874,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                       >
                         {!playedDate ? (isAdmin ? <span style={{color:"#d1d5db"}}>— ✏️</span> : "—") : <>
                           {!isExact && <span title="Fecha de la ronda, no individual">~</span>}
-                          {new Date(playedDate).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}
+                          {fechaLocal(playedDate).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}
                           {isAdmin && <span style={{marginLeft:3,opacity:0.4,fontSize:9}}>✏️</span>}
                         </>}
                       </td>
@@ -2028,7 +2062,7 @@ function HcpEvolutionCard({ history, handicap }) {
               <div style={{fontSize:9,marginBottom:1,
                 color:isLast?"rgba(255,255,255,0.7)":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#374151":"#1d4ed8"),
                 whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:65}}>
-                {isIni ? ("Ini." + ((h.roundName.match(/20\d\d/) || [h.year])[0])) : h.roundName.split(" - ")[0]}
+                {isIni ? ("Ini." + ((h.roundName.match(/20\d\d/) || [h.year])[0])) : rondaCorta(h.roundName)}
               </div>
               <div style={{fontSize:15,fontWeight:800,color:isLast?"#fff":isIni?(is25?"#1a472a":"#2563eb"):(is25?"#1a472a":"#1d4ed8")}}>{h.hcp}</div>
             </div>
@@ -2075,7 +2109,7 @@ function RoundHistoryCard({ roundHistory, rounds, pid, p, year, players, hcp2026
                 <div style={{fontWeight:600,fontSize:13,color:"#1a472a"}}>{rh.name}</div>
                 {(rh.playedAt || rh.loadedAt) && (
                   <div style={{fontSize:10,color:"#6b7280",marginTop:1}}>
-                    {rh.playedAt && <>{!rh.playedExact && <span title="Fecha de la ronda, no individual">~</span>}🗓 jugado {new Date(rh.playedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}</>}
+                    {rh.playedAt && <>{!rh.playedExact && <span title="Fecha de la ronda, no individual">~</span>}🗓 jugado {fechaLocal(rh.playedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}</>}
                     {rh.playedAt && rh.loadedAt && <span style={{margin:"0 4px"}}>·</span>}
                     {rh.loadedAt && <>{rh.loadSource==="pending"?"📱":"⌨️"} cargado {new Date(rh.loadedAt).toLocaleDateString("es-CL",{day:"numeric",month:"short"})}</>}
                   </div>
@@ -2244,8 +2278,8 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
       </div>
 
       <div style={S.grid4}>
-        <div style={S.kpi}><div style={S.kpiVal}>{p.totalNet}</div><div style={S.kpiLbl}>{p.tarjetas >= 7 ? "Best 7 Neto" : "Total Neto"}</div></div>
-        <div style={S.kpi}><div style={S.kpiVal}>{p.totalGross}</div><div style={S.kpiLbl}>{p.tarjetas >= 7 ? "Best 7 Gross" : "Total Gross"}</div></div>
+        <div style={S.kpi}><div style={S.kpiVal}>{p.totalNet}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} neto` : "Total neto"}</div></div>
+        <div style={S.kpi}><div style={S.kpiVal}>{p.totalGross}</div><div style={S.kpiLbl}>{p.tarjetas >= mejoresAnio(year) ? `Mejores ${mejoresAnio(year)} gross` : "Total gross"}</div></div>
         <div style={S.kpi}><div style={S.kpiVal}>{p.avgNet?.toFixed(1)}</div><div style={S.kpiLbl}>Prom Neto</div></div>
         <div style={S.kpi}><div style={{...S.kpiVal,color:"#b8860b"}}>{p.currentHcp ?? hcpInicial}</div><div style={S.kpiLbl}>HCP Actual ★</div></div>
       </div>
@@ -2277,7 +2311,7 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
             );
           }).filter(Boolean)}
           <tr style={{...S.tr,fontWeight:700,backgroundColor:"#e8f5e8"}}>
-            <td style={{...S.td,textAlign:"left"}}>BEST 7</td>
+            <td style={{...S.td,textAlign:"left"}}>MEJORES {mejoresAnio(year)}</td>
             <td style={S.td}>-</td>
             <td style={S.td}>{p.totalGross}</td>
             <td style={{...S.td,color:"#1a472a",fontSize:16}}>{p.totalNet}</td>
@@ -2730,7 +2764,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }
   return (
     <div style={S.view}>
       <div style={S.hdr}>
-        <h1 style={S.title}>Subir Foto de Tarjeta</h1>
+        <h1 style={S.title}>Enviar tarjeta</h1>
         <p style={S.sub}>Paso a paso — si además ingresas los scores, el admin solo tiene que revisarlos</p>
       </div>
 
@@ -4075,7 +4109,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
                             <div style={{fontSize:9,marginBottom:1,
                               color:isLast?"rgba(255,255,255,0.7)":isInicial?"#1d4ed8":(is25?"#374151":"#1d4ed8"),
                               whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:58}}>
-                              {h.roundName.split(" - ")[0]}
+                              {rondaCorta(h.roundName)}
                             </div>
                             <div style={{fontSize:15,fontWeight:800,
                               color:isLast?"#fff":isInicial?"#1d4ed8":(is25?"#1a472a":"#1d4ed8")}}>
@@ -4199,7 +4233,7 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
                   <span style={{fontSize:10,padding:"2px 7px",borderRadius:8,
                     backgroundColor:p.tarjetas>=7?"#f0f7f0":"#fef3c7",
                     color:p.tarjetas>=7?"#1a472a":"#92400e",fontWeight:600}}>
-                    {p.tarjetas>=7?"Best 7":"Suma"}
+                    {p.tarjetas>=7?"Mejores 7":"Suma"}
                   </span>
                 </td>
               </tr>
@@ -4737,7 +4771,9 @@ function ModoPruebaCard() {
 
 function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp2026, photoIndex, adminPin, saveAdminPin, temporadas, saveTemporada, hcpPorAnio}) {
   const resetToDefault = async () => {
-    if (!confirm("¿Restaurar datos originales del Excel 2025?")) return;
+    // Reemplaza jugadores y TODAS las rondas: se pide escribir la palabra para que no pase por un toque accidental
+    const ok = prompt("Esto reemplaza TODOS los jugadores y TODAS las rondas (2025, 2026 y siguientes) por los datos del Excel 2025. No se puede deshacer.\n\nPara confirmar, escribe RESTAURAR");
+    if ((ok || "").trim().toUpperCase() !== "RESTAURAR") return;
     await loadHistoric2025(); // el histórico vive fuera del bundle
     savePlayers(INIT_PLAYERS);
     saveRounds(ROUNDS_2025);
@@ -4747,7 +4783,11 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
       saveHcp2026(HCP_2026_DEFAULT);
     }
   };
-  const clearAll = () => { if (confirm("⚠️ ¿Borrar TODO?")) { savePlayers([]); saveRounds([]); } };
+  const clearAll = () => {
+    const ok = prompt("Esto borra TODOS los jugadores y TODAS las rondas de todos los años. No se puede deshacer.\n\nPara confirmar, escribe BORRAR");
+    if ((ok || "").trim().toUpperCase() !== "BORRAR") return;
+    savePlayers([]); saveRounds([]);
+  };
 
   // ===== Cambio de contraseña admin =====
   const [pinForm, setPinForm] = useState({current:"", nuevo:"", confirm:""});
@@ -5023,7 +5063,8 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
       <PhotoCleanup rounds={rounds} photoIndex={photoIndex} />
 
       <div style={S.card}>
-        <h2 style={S.cardTitle}>Datos</h2>
+        <h2 style={S.cardTitle}>⚠️ Zona de riesgo</h2>
+        <p style={{fontSize:13,color:"#7f1d1d",marginTop:0}}>Estas acciones afectan todos los datos de la app y no se pueden deshacer. Piden escribir una palabra para confirmar.</p>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
           <button style={{...S.btn,...S.btnS}} onClick={resetToDefault}>🔄 Restaurar datos Excel 2025</button>
           <button style={{...S.btn,padding:"10px 20px",borderRadius:8,border:"1px solid #fca5a5",backgroundColor:"#fef2f2",color:"#991b1b",fontWeight:600,fontSize:13,cursor:"pointer"}} onClick={clearAll}>🗑️ Borrar Todo</button>
