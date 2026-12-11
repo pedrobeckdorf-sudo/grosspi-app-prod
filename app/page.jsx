@@ -5424,9 +5424,16 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
       )}
 
       {ed && <>
-        <div style={S.grid4}>
-          <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 18 }}>{fmtFecha(ed.date)}</div><div style={S.kpiLbl}>{finalizada ? "Finalizada" : "En juego"}</div></div>
-          <div style={S.kpi}><div style={S.kpiVal}>{rows.length}</div><div style={S.kpiLbl}>Tarjetas cargadas</div></div>
+        {/* La fecha va como línea bajo el título: así los tres indicadores quedan en una fila en el celular */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12, fontSize: 16, color: "#1f2937" }}>
+          <span>📅 <b>{fmtFecha(ed.date)}</b></span>
+          <span style={{ fontSize: 13, fontWeight: 700, borderRadius: 12, padding: "3px 10px",
+            backgroundColor: finalizada ? "#e5e7eb" : "#dcfce7", color: finalizada ? "#374151" : "#166534" }}>
+            {finalizada ? "Finalizada" : "En juego"}
+          </span>
+        </div>
+        <div style={S.grid4} className="kpis">
+          <div style={S.kpi}><div style={S.kpiVal}>{rows.length}</div><div style={S.kpiLbl}>Tarjetas</div></div>
           <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 16, lineHeight: 1.3 }}>{lider ? lider.name : "—"}</div><div style={S.kpiLbl}>{finalizada ? "🏆 Campeón" : "Líder neto"}{lider ? ` · ${lider.net} pts` : ""}</div></div>
           <div style={S.kpi}><div style={{ ...S.kpiVal, fontSize: 16, lineHeight: 1.3 }}>{liderGross ? liderGross.name : "—"}</div><div style={S.kpiLbl}>Mejor gross{liderGross ? ` · ${liderGross.gross} pts` : ""}</div></div>
         </div>
@@ -5458,12 +5465,12 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
             </div>
           </div>
           {rows.length === 0 ? <div style={{ ...S.empty, padding: "28px 12px" }}>Todavía no hay tarjetas cargadas.</div> : (
-            <div style={S.tblWrap}><table style={S.tbl}>
+            <div style={S.tblWrap}><table style={S.tbl} className="tabla-ronda">
               <thead><tr>
                 <th style={{ ...S.th, width: 36 }}>Pos</th>
                 <th style={{ ...S.th, textAlign: "left" }}>Jugador</th>
                 <th style={S.th}>HCP</th>
-                <th style={S.th}>Golpes</th>
+                <th style={S.th} className={isAdmin && !finalizada ? "col-sec" : undefined}>Golpes</th>
                 <th style={{ ...S.th, color: "#1a472a" }}>{tabla === "net" ? "Neto" : "Gross"}</th>
                 {isAdmin && !finalizada && <th style={{ ...S.th, width: 30 }}></th>}
               </tr></thead>
@@ -5482,7 +5489,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
                         {r.excluido && <span title="Top 3 del campeonato: no puede ganar el Picado" style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: "#92400e", backgroundColor: "#fef3c7", borderRadius: 4, padding: "1px 5px", whiteSpace: "nowrap" }}>TOP {PICADO_TOP_EXCLUIDOS} COPA</span>}
                       </td>
                       <td style={S.td}>{r.hcp}</td>
-                      <td style={S.td}>{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
+                      <td style={S.td} className={isAdmin && !finalizada ? "col-sec" : undefined}>{r.strokes}{r.levanto > 0 ? "*" : ""}</td>
                       <td style={{ ...S.td, fontWeight: 800, color: "#1a472a", fontSize: 15 }}>{tabla === "net" ? r.net : r.gross}</td>
                       {isAdmin && !finalizada && (
                         <td style={{ ...S.td, padding: "4px 2px" }}>
