@@ -335,11 +335,13 @@ function lsSet(key, val) {
 const MODO_PRUEBA_KEY = "grosspi:modoPrueba";
 const MODO_PRUEBA = (() => { try { return typeof window !== "undefined" && localStorage.getItem(MODO_PRUEBA_KEY) === "1"; } catch { return false; } })();
 const ROOT = MODO_PRUEBA ? "grosspi_prueba" : "grosspi";
-const DB = { players: `${ROOT}/players`, rounds: `${ROOT}/rounds`, hcp2026: `${ROOT}/hcp2026`, pending: `${ROOT}/pending`, roundPhotos: `${ROOT}/roundPhotos`, photoIndex: `${ROOT}/photoIndex`, adminPin: `${ROOT}/adminPin`, picado: `${ROOT}/picado`, temporadas: `${ROOT}/temporadas` };
+const DB = { players: `${ROOT}/players`, rounds: `${ROOT}/rounds`, hcp2026: `${ROOT}/hcp2026`, pending: `${ROOT}/pending`, roundPhotos: `${ROOT}/roundPhotos`, photoIndex: `${ROOT}/photoIndex`, adminPin: `${ROOT}/adminPin`, picado: `${ROOT}/picado`, temporadas: `${ROOT}/temporadas`,
+  // pendingIndex: resumen sin fotos de las tarjetas enviadas (lo leen todos; pending, con fotos, sólo el admin)
+  pendingIndex: `${ROOT}/pendingIndex`, cuotas: `${ROOT}/cuotas` };
 
 // Copia los datos reales (sin fotos ni solicitudes) a la zona de prueba y activa el modo en este teléfono
 async function activarModoPrueba() {
-  const claves = ["players", "rounds", "hcp2026", "picado", "temporadas", "adminPin"];
+  const claves = ["players", "rounds", "hcp2026", "picado", "temporadas", "adminPin", "cuotas"];
   const updates = {};
   for (const k of claves) {
     const v = await fbGet(`grosspi/${k}`, null);
@@ -347,6 +349,7 @@ async function activarModoPrueba() {
     updates[`grosspi_prueba/${k}`] = v;
   }
   updates["grosspi_prueba/pending"] = null;
+  updates["grosspi_prueba/pendingIndex"] = null;
   updates["grosspi_prueba/roundPhotos"] = null;
   updates["grosspi_prueba/photoIndex"] = null;
   await fbUpdateStrict(updates, 30000);
@@ -634,6 +637,9 @@ export default function App() {
   const [year, setYear] = useState(2026);
   const [role, setRole] = useState(null); // null = not logged in, "player" | "admin"
   const [picado, setPicado] = useState({}); // { [año]: edición Copa del Picado }
+  const [pendingIndex, setPendingIndex] = useState({}); // { [idSolicitud]: {roundName, date, playerIds, submittedAt} }
+  const pendingIndexRef = useRef({});
+  const [cuotas, setCuotas] = useState({}); // { [año]: { [idJugador]: fecha de pago } }
   const [temporadas, setTemporadas] = useState({}); // { [año]: configuración de la temporada }
   const [tempLoaded, setTempLoaded] = useState(false);
   const roundsRef = useRef([]);
@@ -659,7 +665,7 @@ export default function App() {
     if (savedRole) setRole(savedRole);
 
     // Subscribe to Firebase realtime updates
-    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp;
+    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp, unsubPend, unsubCuotas;
     let firstPlayers = true, firstRounds = true, firstHcp = true;
 
     (async () => {
@@ -711,6 +717,12 @@ export default function App() {
       // Sólo el índice de fotos (ids + peso). Las imágenes se piden por ronda al abrirla.
       unsubIndex = await fbSubscribe(DB.photoIndex, (val) => setPhotoIndex(val || {}));
       unsubPicado = await fbSubscribe(DB.picado, (val) => setPicado(val && typeof val === "object" ? val : {}));
+      unsubPend = await fbSubscribe(DB.pendingIndex, (val) => {
+        const v = val && typeof val === "object" ? val : {};
+        pendingIndexRef.current = v;
+        setPendingIndex(v);
+      });
+      unsubCuotas = await fbSubscribe(DB.cuotas, (val) => setCuotas(val && typeof val === "object" ? val : {}));
       unsubTemp = await fbSubscribe(DB.temporadas, (val) => {
         const v = val && typeof val === "object" ? val : {};
         TEMPORADAS_CACHE = v;
@@ -736,6 +748,8 @@ export default function App() {
       if (unsubIndex) unsubIndex();
       if (unsubTemp) unsubTemp();
       if (unsubPicado) unsubPicado();
+      if (unsubPend) unsubPend();
+      if (unsubCuotas) unsubCuotas();
     };
   }, []);
 
@@ -761,9 +775,14 @@ export default function App() {
     let alive = true;
     (async () => {
       const u = await fbSubscribe(DB.pending, (val) => {
-        if (!val) { setPending([]); return; }
-        const arr = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+        const arr = !val ? [] : Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
         setPending(arr);
+        // El admin mantiene al día el resumen público (cubre solicitudes anteriores a esta versión
+        // y cualquier desfase): si los ids no coinciden, lo reescribe.
+        const esperado = {};
+        arr.forEach(r => { if (r && r.id) esperado[r.id] = resumenSolicitud(r); });
+        const ids = (o) => JSON.stringify(Object.keys(o || {}).sort());
+        if (ids(esperado) !== ids(pendingIndexRef.current)) fbSet(DB.pendingIndex, Object.keys(esperado).length ? esperado : null);
       });
       if (alive) unsub = u; else u();
     })();
@@ -818,10 +837,21 @@ export default function App() {
   // solicitudes de otros usuarios (antes se reescribía el nodo completo).
   const addPendingRequest = useCallback(async (entry) => {
     await fbSet(`${DB.pending}/${entry.id}`, entry);
+    await fbSet(`${DB.pendingIndex}/${entry.id}`, resumenSolicitud(entry));
   }, []);
   const removePendingRequest = useCallback(async (id) => {
     setPending(prev => prev.filter(r => r.id !== id));
     await fbSet(`${DB.pending}/${id}`, null);
+    await fbSet(`${DB.pendingIndex}/${id}`, null);
+  }, []);
+  // Cuotas: una fecha de pago por jugador y año (null = pendiente). Avisa si no se pudo guardar.
+  const saveCuota = useCallback(async (y, pid, valor) => {
+    await fbUpdateStrict({ [`${DB.cuotas}/${y}/${pid}`]: valor });
+    setCuotas(prev => {
+      const next = { ...(prev || {}), [y]: { ...((prev || {})[y] || {}) } };
+      if (valor) next[y][pid] = valor; else delete next[y][pid];
+      return next;
+    });
   }, []);
 
 
@@ -956,6 +986,19 @@ export default function App() {
   }, [players, annual2025, year, yearRounds, hcpYear, temporadas]);
 
   // Palmarés: campeón Grosspi (mejores N) y campeón del Picado de cada año terminado
+  const movimiento = useMemo(() => {
+    if (year < 2026 || yearRounds.length < 2) return null;
+    const ultima = yearRounds[yearRounds.length - 1];
+    const antes = computeRankingsFromRounds(players, yearRounds.slice(0, -1), year, hcpYear).filter(p => p.tarjetas > 0);
+    const posAntes = new Map(antes.map((p, i) => [p.id, i + 1]));
+    const m = {};
+    rankings.filter(p => p.tarjetas > 0).forEach((p, i) => {
+      const a = posAntes.get(p.id);
+      if (a) m[p.id] = a - (i + 1); // positivo = subió
+    });
+    return { desde: ultima.name, m };
+  }, [players, yearRounds, year, hcpYear, rankings]);
+
   const palmares = useMemo(() => {
     const hoy = new Date().toISOString().slice(0, 10);
     const anioActual = new Date().getFullYear();
@@ -1008,7 +1051,9 @@ export default function App() {
     {id:"compare",icon:"comparar",label:"Comparar"},
     {id:"picado",icon:"picado",label:"Copa del Picado"},
     {id:"manual",icon:"tarjeta",label:isAdmin ? "Cargar ronda" : "Enviar tarjeta"},
+    {id:"resumen",icon:"premio",label:"Resumen del año"},
     {id:"reglamento",icon:"reglamento",label:"Reglamento"},
+    ...(isAdmin ? [{id:"cuotas",icon:"cuotas",label:"Cuotas"}] : []),
     ...(isAdmin ? [{id:"settings",icon:"config",label:"Configuración"}] : []),
   ];
   // Celular: en las pestañas se ve la marca; en el resto, un único botón "Volver"
@@ -1121,8 +1166,11 @@ export default function App() {
             <button onClick={salirModoPrueba} style={{border:"1px solid rgba(255,255,255,.6)",background:"transparent",color:"#fff",borderRadius:6,padding:"3px 8px",fontSize:11,cursor:"pointer"}}>Salir</button>
           </div>
         )}
-        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} />}
-        {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} />}
+        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={pendingIndex} movimiento={movimiento} />}
+        {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} movimiento={movimiento} />}
+        {view==="resumen" && <ResumenTemporada rankings={rankings} rounds={yearRounds} players={players} year={year} hcpData={hcpYear} />}
+        {view==="cuotas" && isAdmin && <CuotasView players={players} year={year} cuotas={cuotas} saveCuota={saveCuota} />}
+        {view==="cuotas" && !isAdmin && <div style={S.empty}>Acceso restringido a administradores</div>}
         {view==="rounds" && <Rounds rounds={yearRounds} players={players} nav={nav} year={year} hcp2026={hcpYear} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} />}
         {view==="round-detail" && <RoundDetail rid={selRound} rounds={rounds} players={players} nav={nav} year={year} hcp2026={hcpYear} allYearRounds={yearRounds} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} photoIndex={photoIndex} />}
         {view==="players" && <Players rankings={rankings} nav={nav} year={year} hcp2026={hcpYear} />}
@@ -1130,7 +1178,7 @@ export default function App() {
         {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcpYear} availableYears={availableYears} />}
         {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcpYear} />}
         {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} />}
-        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} />}
+        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={pendingIndex} />}
         {view==="mas" && <MasView nav={nav} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
         {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
         {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} year={year} temporada={temporadas[year]} />}
@@ -1179,6 +1227,9 @@ const ICONOS = {
   comparar: <><path d="M7 20V5" /><path d="M3.5 8.5 7 5l3.5 3.5" /><path d="M17 4v15" /><path d="M13.5 15.5 17 19l3.5-3.5" /></>,
   picado: <><path d="M8 21V3.5" /><path d="M8 4.5 18 8 8 11.5" /><path d="M4.5 21h8" /></>,
   reglamento: <><path d="M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3V4.5z" /><path d="M9 9h6" /><path d="M9 12.5h6" /></>,
+  premio: <><circle cx="12" cy="9" r="5" /><path d="M9 13.2 7.5 20.5 12 18l4.5 2.5L15 13.2" /></>,
+  cuotas: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><circle cx="12" cy="12" r="2.6" /><path d="M6.8 10v4" /><path d="M17.2 10v4" /></>,
+  compartir: <><path d="M12 15V4" /><path d="M8 7.5 12 4l4 3.5" /><path d="M6 12v6.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V12" /></>,
   config: <><path d="M4 7h8" /><path d="M16 7h4" /><circle cx="14" cy="7" r="2" /><path d="M4 12h2" /><path d="M10 12h10" /><circle cx="8" cy="12" r="2" /><path d="M4 17h10" /><path d="M18 17h2" /><circle cx="16" cy="17" r="2" /></>,
   volver: <path d="M14.5 5 8 12l6.5 7" />,
   chevron: <path d="M9 5l7 7-7 7" />,
@@ -1195,7 +1246,7 @@ function Icono({ n, size = 24, sw = 1.9, style }) {
 
 // Pestañas de la barra inferior y secciones que cuelgan de "Más"
 const TABS_RAIZ = ["dashboard", "ranking", "rounds", "manual", "mas"];
-const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "settings"];
+const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "settings", "resumen", "cuotas"];
 const raizDe = (v, actual) => TABS_RAIZ.includes(v) ? v : SUB_MAS.includes(v) ? "mas" : actual;
 
 // "Más": pantalla completa con filas grandes (antes era un panel lateral)
@@ -1205,7 +1256,9 @@ function MasView({ nav, isAdmin, letra, setLetra, onLogout, resumen }) {
     ["players", "jugadores", "Jugadores", "Lista alfabética y ficha de cada uno"],
     ["stats", "estadisticas", "Estadísticas", "Handicap y rendimiento del grupo"],
     ["compare", "comparar", "Comparar", "De dos a cuatro jugadores, lado a lado"],
+    ["resumen", "premio", "Resumen de la temporada", "Premios y números del año"],
     ["reglamento", "reglamento", "Reglamento", "Las reglas de la copa"],
+    ...(isAdmin ? [["cuotas", "cuotas", "Cuotas", "Quién pagó la cuota del año"]] : []),
     ...(isAdmin ? [["settings", "config", "Configuración", "Jugadores, temporadas, fotos y PIN"]] : []),
   ];
   return (
@@ -1249,6 +1302,477 @@ function MasView({ nav, isAdmin, letra, setLetra, onLogout, resumen }) {
   );
 }
 
+// ======== FUNCIONES 2027 ========
+// Resumen sin foto de una tarjeta enviada: es lo que ven los jugadores mientras el admin la revisa
+function resumenSolicitud(r) {
+  return {
+    id: r.id,
+    roundName: r.roundName || "",
+    date: r.date || "",
+    playerIds: Array.isArray(r.playerIds) && r.playerIds.length ? r.playerIds : (r.playerId ? [r.playerId] : []),
+    submittedAt: r.submittedAt || "",
+  };
+}
+function hoyISO() {
+  const h = new Date();
+  return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}-${String(h.getDate()).padStart(2, "0")}`;
+}
+const fechaLarga = (d) => fechaLocal(String(d || "").slice(0, 10)).toLocaleDateString("es-CL", { day: "numeric", month: "long" });
+
+// 1 · Estado de mi tarjeta: en revisión (enviada y aún no cargada) o cargada en los últimos 10 días
+function EstadoMiTarjeta({ yo, pendingIndex, rounds, puntos }) {
+  const enRevision = Object.values(pendingIndex || {}).filter(e => e && Array.isArray(e.playerIds) && e.playerIds.includes(yo));
+  const ahora = Date.now();
+  const cargadas = (rounds || []).filter(r => {
+    const l = r.scores?.[yo] && r.scores_log?.[yo]?.loadedAt;
+    if (!l) return false;
+    const dt = ahora - new Date(l).getTime();
+    return dt > -86400000 && dt < 10 * 86400000;
+  });
+  if (!enRevision.length && !cargadas.length) return null;
+  const caja = { borderRadius: 10, padding: "9px 12px", fontSize: 15.5, lineHeight: 1.4 };
+  return (
+    <div style={{ display: "grid", gap: 6, margin: "10px 0 6px" }}>
+      {enRevision.map(e => (
+        <div key={e.id} role="status" style={{ ...caja, backgroundColor: "#f6ecd2", border: "1px solid #d9c48f", color: "#4a3604" }}>
+          <b>Tarjeta en revisión.</b> {e.roundName}{e.date ? `, jugada el ${fechaLarga(e.date)}` : ""}. El admin aún no la carga.
+        </div>
+      ))}
+      {cargadas.map(r => (
+        <div key={r.id} role="status" style={{ ...caja, backgroundColor: "#e3efe6", border: "1px solid #a9cdb5", color: "#12351f" }}>
+          <b>Tarjeta cargada.</b> {r.name}{puntos?.[r.name] != null ? <>: <b>{puntos[r.name]} puntos</b></> : ""}.
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Lista de todas las tarjetas enviadas que el admin aún no carga (pantalla Enviar tarjeta)
+function TarjetasEnRevision({ pendingIndex, players }) {
+  const lista = Object.values(pendingIndex || {}).filter(e => e && e.id).sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+  if (!lista.length) return null;
+  const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
+  return (
+    <div style={{ ...S.card, backgroundColor: "#fbf7ea", borderColor: "#d9c48f" }}>
+      <h2 style={{ ...S.cardTitle, margin: "0 0 2px" }}>Tarjetas en revisión ({lista.length})</h2>
+      <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 8 }}>Ya fueron enviadas; no hace falta mandarlas de nuevo.</div>
+      {lista.map((e, i) => (
+        <div key={e.id} style={{ padding: "8px 0", borderTop: i ? "1px solid #e6dcc0" : "none" }}>
+          <div style={{ fontSize: 16.5, fontWeight: 700, color: "#1a2e1a" }}>{e.roundName || "Tarjeta"}{e.date ? ` · ${fechaLarga(e.date)}` : ""}</div>
+          <div style={{ fontSize: 15.5, color: "#374151" }}>{(e.playerIds || []).map(nombre).join(", ")}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// 2 · Fecha en curso: la ronda del mes (según su nombre); si los nombres no traen mes, la última con tarjetas
+function rondaEnCurso(year, rounds) {
+  const h = new Date();
+  if (h.getFullYear() !== year) return null;
+  const hoy = hoyISO();
+  const t = temporadaDe(year);
+  const fin = t?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
+  if (hoy > fin || (t?.inicio && hoy < t.inicio)) return null;
+  const nombres = rondasAnio(year).filter(n => !/^adic/i.test(n));
+  const mes = MESES_ES[h.getMonth()].toLowerCase();
+  const delMes = nombres.find(n => n.toLowerCase().includes(mes));
+  if (delMes) return delMes;
+  const conTarjetas = (rounds || []).filter(r => nombres.includes(r.name) && r.scores && Object.keys(r.scores).length)
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+  return conTarjetas[0]?.name || null;
+}
+function FechaEnCurso({ year, rounds, players, nav }) {
+  const [abierto, setAbierto] = useState(false);
+  const nombre = rondaEnCurso(year, rounds);
+  if (!nombre) return null;
+  const r = (rounds || []).find(x => x.name === nombre);
+  const jugo = (p) => !!r?.scores?.[p.id];
+  const faltan = players.filter(p => !jugo(p)).sort((a, b) => a.name.localeCompare(b.name, "es"));
+  const jugaron = players.length - faltan.length;
+  const yo = lsGet(YO_KEY, null);
+  const yoEsta = yo && players.some(p => p.id === yo);
+  return (
+    <div style={S.card}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div>
+          <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600 }}>Fecha en curso</div>
+          <h2 style={{ ...S.cardTitle, margin: 0 }}>{nombre}</h2>
+        </div>
+        {r && <button style={S.link} onClick={() => nav("round-detail", { rid: r.id })}>Ver ronda →</button>}
+      </div>
+      <div style={{ fontSize: 16.5, marginTop: 8 }}>
+        Jugaron <b>{jugaron}</b> de {players.length}{faltan.length ? <> · faltan <b>{faltan.length}</b></> : " · fecha completa"}
+      </div>
+      <div aria-hidden="true" style={{ height: 10, borderRadius: 5, backgroundColor: "#e5e7eb", overflow: "hidden", marginTop: 6 }}>
+        <div style={{ width: `${players.length ? (jugaron / players.length) * 100 : 0}%`, height: "100%", backgroundColor: "#1a472a" }} />
+      </div>
+      {yoEsta && (
+        <div style={{ fontSize: 15.5, marginTop: 8, fontWeight: 600, color: jugo({ id: yo }) ? "#1f6f43" : "#4a3604" }}>
+          {jugo({ id: yo }) ? "✓ Tu tarjeta de esta fecha ya está cargada." : "Tu tarjeta de esta fecha aún no está cargada."}
+        </div>
+      )}
+      {faltan.length > 0 && (
+        <>
+          <button style={{ ...S.btn, ...S.btnS, width: "100%", marginTop: 10, fontSize: 16 }} aria-expanded={abierto} onClick={() => setAbierto(!abierto)}>
+            {abierto ? "Ocultar la lista" : `Ver quiénes faltan (${faltan.length})`}
+          </button>
+          {abierto && (
+            <ul style={{ margin: "10px 0 0", padding: 0, listStyle: "none", display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(150px,1fr))", gap: "4px 12px", fontSize: 16 }}>
+              {faltan.map(p => <li key={p.id}>{p.name}</li>)}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// 6 · Por qué uno queda arriba en un empate. Sigue el mismo orden del reglamento (Art. 16) que usa
+// el ranking: suma de las 3 mejores tarjetas, luego de las 2 mejores, luego la mejor. Sólo explica; no ordena.
+function explicarDesempate(arriba, abajo) {
+  for (let k = 3; k >= 1; k--) {
+    const s = (p) => (p.best7Net || []).slice(0, k).reduce((x, v) => x + v, 0);
+    if (s(arriba) !== s(abajo)) {
+      return k === 1 ? `tener la mejor tarjeta (${s(arriba)} contra ${s(abajo)})` : `la suma de sus ${k} mejores tarjetas (${s(arriba)} contra ${s(abajo)})`;
+    }
+  }
+  return "orden de lista: el desempate del reglamento (3, 2 y 1 mejores tarjetas) también da igual";
+}
+
+// Imagen para compartir: se ofrece el menú de compartir del teléfono; si no existe, se descarga
+async function compartirLienzo(c, nombre, titulo) {
+  const blob = await new Promise(r => c.toBlob(r, "image/png"));
+  const file = new File([blob], nombre, { type: "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: titulo }); return; } catch (e) { if (e?.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nombre; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const FUENTE = "'DM Sans', system-ui, sans-serif";
+
+// 5 · Compartir el ranking como imagen (para el grupo de WhatsApp)
+async function compartirRanking(rankings, year, modo) {
+  const gross = modo === "gross";
+  const filas = (gross ? [...rankings].sort((a, b) => b.totalGross - a.totalGross) : rankings).filter(p => p.tarjetas > 0).slice(0, 30);
+  const W = 1080, rowH = 64, top = 250, H = top + filas.length * rowH + 110;
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  x.fillStyle = "#f5f7f3"; x.fillRect(0, 0, W, H);
+  x.fillStyle = "#1a2e1a"; x.fillRect(0, 0, W, 180);
+  x.fillStyle = "#fff"; x.font = `800 54px ${FUENTE}`; x.fillText(`Ranking ${year}${gross ? " · Gross" : ""}`, 56, 88);
+  x.font = `400 30px ${FUENTE}`; x.fillStyle = "#c3d6c3";
+  x.fillText(`Copa Grosspi · al ${new Date().toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" })}`, 56, 140);
+  x.fillStyle = "#4b5563"; x.font = `700 24px ${FUENTE}`;
+  x.fillText("#", 56, top - 24); x.fillText("JUGADOR", 130, top - 24);
+  x.textAlign = "right"; x.fillText("TARJETAS", 860, top - 24); x.fillText("PUNTOS", 1020, top - 24); x.textAlign = "left";
+  filas.forEach((p, i) => {
+    const y = top + i * rowH;
+    x.fillStyle = i % 2 ? "#f5f7f3" : "#ffffff"; x.fillRect(32, y, W - 64, rowH);
+    x.fillStyle = "#1a2e1a"; x.font = `700 30px ${FUENTE}`;
+    x.fillText(String(i + 1), 56, y + 42);
+    x.font = `${i < 3 ? "700" : "500"} 30px ${FUENTE}`;
+    x.fillText(p.name, 130, y + 42);
+    x.textAlign = "right"; x.font = `500 28px ${FUENTE}`; x.fillStyle = "#374151";
+    x.fillText(String(p.tarjetas), 860, y + 42);
+    x.fillStyle = "#1a472a"; x.font = `800 32px ${FUENTE}`; x.fillText(String(gross ? p.totalGross : p.totalNet), 1020, y + 42);
+    x.textAlign = "left";
+  });
+  x.fillStyle = "#4b5563"; x.font = `400 22px ${FUENTE}`;
+  x.fillText(`Suma de las mejores ${mejoresAnio(year)} tarjetas · Las Lomas de La Dehesa`, 56, H - 44);
+  await compartirLienzo(c, `Ranking_${year}${gross ? "_gross" : ""}.png`, `Ranking ${year}`);
+}
+
+// 7 · Cuotas: lista simple de quién pagó la cuota anual. La marca el admin (tesorero).
+function CuotasView({ players, year, cuotas, saveCuota }) {
+  const [msg, setMsg] = useState(null);
+  const [ocupado, setOcupado] = useState(null);
+  const delAnio = cuotas?.[year] || {};
+  const lista = [...players].sort((a, b) => a.name.localeCompare(b.name, "es"));
+  const pagaron = lista.filter(p => delAnio[p.id]).length;
+  const marcar = async (p, valor) => {
+    if (!valor && !window.confirm(`¿Dejar la cuota ${year} de ${p.name} como pendiente?`)) return;
+    setOcupado(p.id); setMsg(null);
+    try { await saveCuota(year, p.id, valor); }
+    catch { setMsg(`No se pudo guardar la cuota de ${p.name}. Revisa la conexión e intenta de nuevo.`); }
+    finally { setOcupado(null); }
+  };
+  return (
+    <div style={S.view}>
+      <div style={S.hdr}>
+        <h1 style={S.title}>Cuotas {year}</h1>
+        <p style={S.sub}>Pagaron <b>{pagaron}</b> de {lista.length}{lista.length - pagaron ? ` · faltan ${lista.length - pagaron}` : " · todos al día"}. Solo el admin ve esta lista.</p>
+      </div>
+      <div aria-hidden="true" style={{ height: 10, borderRadius: 5, backgroundColor: "#e5e7eb", overflow: "hidden", marginBottom: 14 }}>
+        <div style={{ width: `${lista.length ? (pagaron / lista.length) * 100 : 0}%`, height: "100%", backgroundColor: "#1a472a" }} />
+      </div>
+      {msg && <div role="alert" style={{ padding: "10px 14px", borderRadius: 8, marginBottom: 12, fontSize: 15.5, fontWeight: 600, backgroundColor: "#fef2f2", color: "#991b1b", border: "1px solid #e0b4ae" }}>{msg}</div>}
+      <div style={{ ...S.card, padding: "4px 14px" }}>
+        {lista.map((p, i) => {
+          const fecha = delAnio[p.id];
+          return (
+            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 66, padding: "8px 0", borderTop: i ? "1px solid #e5e7eb" : "none" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: 17, color: "#1a2e1a" }}>{p.name}</div>
+                <div style={{ fontSize: 14.5, color: fecha ? "#1f6f43" : "#4b5563", fontWeight: fecha ? 600 : 400 }}>
+                  {fecha ? `Pagó${/^\d{4}-\d{2}-\d{2}$/.test(String(fecha)) ? ` el ${fechaLarga(fecha)}` : ""}` : "Pendiente"}
+                </div>
+              </div>
+              <button disabled={ocupado === p.id} onClick={() => marcar(p, fecha ? null : hoyISO())} aria-pressed={!!fecha}
+                style={{ ...S.btn, minHeight: 48, minWidth: 132, padding: "10px 12px", borderRadius: 10, fontSize: 16, fontWeight: 700, whiteSpace: "nowrap",
+                  border: `1px solid ${fecha ? "#1a472a" : "#9ca3af"}`, backgroundColor: fecha ? "#1a472a" : "#fff", color: fecha ? "#fff" : "#1f2937", opacity: ocupado === p.id ? 0.6 : 1 }}>
+                {fecha ? "✓ Pagada" : "Marcar pagada"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// 8 · Resumen de la temporada: premios y números del año, y una lámina por jugador para compartir.
+// Todo sale de los puntos, golpes y HCP que la app ya muestra; aquí sólo se cuentan y comparan.
+function datosResumen(rankings, rounds, players, year, hcpData) {
+  const activos = rankings.filter(p => p.tarjetas > 0);
+  const porJugador = {};
+  const hoyoSuma = Array(18).fill(0), hoyoN = Array(18).fill(0);
+  let tarjetas = 0;
+  (rounds || []).forEach(r => Object.entries(r.scores || {}).forEach(([pid, holes]) => {
+    if (!Array.isArray(holes)) return;
+    tarjetas++;
+    const s = porJugador[pid] || (porJugador[pid] = { eagles: 0, birdies: 0, pares: 0, bogeys: 0, dobles: 0, hoyos: 0, suma: Array(18).fill(0), n: Array(18).fill(0) });
+    holes.forEach((g, i) => {
+      if (!(g > 0) || i > 17) return;
+      const d = g - COURSE.pars[i];
+      if (d <= -2) s.eagles++; else if (d === -1) s.birdies++; else if (d === 0) s.pares++; else if (d === 1) s.bogeys++; else s.dobles++;
+      s.hoyos++; s.suma[i] += g; s.n[i]++;
+      hoyoSuma[i] += d; hoyoN[i]++;
+    });
+  }));
+  // Mejores valores, con todos los que empatan
+  const mejores = (items, valor) => {
+    const v = items.map(valor).filter(n => n != null && !Number.isNaN(n));
+    if (!v.length) return null;
+    const max = Math.max(...v);
+    return { valor: max, quienes: items.filter(it => valor(it) === max) };
+  };
+  const tarjetasDe = (campo) => activos.flatMap(p => Object.entries(p[campo] || {}).map(([ronda, pts]) => ({ p, ronda, pts })));
+  const hcpIni = (p) => year >= 2026 ? (hcpData?.[p.id]?.inicial ?? p.handicap) : null;
+  const baja = (p) => { const i = hcpIni(p); return i != null && p.currentHcp != null ? i - p.currentHcp : null; };
+  const hoyos = hoyoN.map((n, i) => n ? { hoyo: i + 1, par: COURSE.pars[i], dif: hoyoSuma[i] / n } : null).filter(Boolean);
+  const bajaMax = mejores(activos, baja);
+  const birdiesMax = mejores(activos, p => (porJugador[p.id]?.birdies || 0) + (porJugador[p.id]?.eagles || 0));
+  return {
+    activos, porJugador, tarjetas, hcpIni, baja,
+    podio: activos.slice(0, 3),
+    gross: [...activos].sort((a, b) => b.totalGross - a.totalGross)[0] || null,
+    mejorNeta: mejores(tarjetasDe("netByMonth"), t => t.pts),
+    mejorGross: mejores(tarjetasDe("grossByMonth"), t => t.pts),
+    birdies: birdiesMax && birdiesMax.valor > 0 ? birdiesMax : null,
+    pares: mejores(activos, p => porJugador[p.id]?.pares ?? null),
+    bajaHcp: bajaMax && bajaMax.valor > 0 ? bajaMax : null,
+    asistencia: mejores(activos, p => p.tarjetas),
+    hoyoDificil: hoyos.length ? hoyos.reduce((a, b) => b.dif > a.dif ? b : a) : null,
+    hoyoFacil: hoyos.length ? hoyos.reduce((a, b) => b.dif < a.dif ? b : a) : null,
+  };
+}
+const listaNombres = (arr, max = 3) => arr.length <= max ? arr.join(", ") : `${arr.slice(0, max).join(", ")} y ${arr.length - max} más`;
+const conSigno = (n) => `${n > 0 ? "+" : ""}${n.toFixed(2)}`;
+
+// Premios del año como lista de {titulo, quien, detalle}
+function premiosResumen(d, year) {
+  const n = mejoresAnio(year);
+  const out = [];
+  d.podio.forEach((p, i) => out.push({ titulo: ["Campeón neto", "2° lugar neto", "3er lugar neto"][i], quien: p.name, detalle: `${p.totalNet} puntos (mejores ${n})` }));
+  if (d.gross) out.push({ titulo: "Mejor gross del año", quien: d.gross.name, detalle: `${d.gross.totalGross} puntos gross (mejores ${n})` });
+  if (d.mejorNeta) out.push({ titulo: "Mejor tarjeta neta", quien: listaNombres(d.mejorNeta.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), detalle: `${d.mejorNeta.valor} puntos` });
+  if (d.mejorGross) out.push({ titulo: "Mejor tarjeta gross", quien: listaNombres(d.mejorGross.quienes.map(t => `${t.p.name} (${rondaCorta(t.ronda)})`)), detalle: `${d.mejorGross.valor} puntos gross` });
+  if (d.birdies) out.push({ titulo: "Más birdies", quien: listaNombres(d.birdies.quienes.map(p => p.name)), detalle: `${d.birdies.valor} en el año` });
+  if (d.pares) out.push({ titulo: "Más pares", quien: listaNombres(d.pares.quienes.map(p => p.name)), detalle: `${d.pares.valor} en el año` });
+  if (d.bajaHcp) out.push({ titulo: "Mayor baja de HCP", quien: listaNombres(d.bajaHcp.quienes.map(p => `${p.name} (${d.hcpIni(p)} → ${p.currentHcp})`)), detalle: `${d.bajaHcp.valor} ${d.bajaHcp.valor === 1 ? "golpe" : "golpes"} menos` });
+  if (d.asistencia) out.push({ titulo: "Más tarjetas jugadas", quien: listaNombres(d.asistencia.quienes.map(p => p.name)), detalle: `${d.asistencia.valor} tarjetas` });
+  if (d.hoyoDificil) out.push({ titulo: "Hoyo más difícil del grupo", quien: `Hoyo ${d.hoyoDificil.hoyo} (par ${d.hoyoDificil.par})`, detalle: `${conSigno(d.hoyoDificil.dif)} golpes sobre el par en promedio` });
+  if (d.hoyoFacil) out.push({ titulo: "Hoyo más fácil del grupo", quien: `Hoyo ${d.hoyoFacil.hoyo} (par ${d.hoyoFacil.par})`, detalle: `${conSigno(d.hoyoFacil.dif)} golpes sobre el par en promedio` });
+  return out;
+}
+
+// Números de un jugador para su lámina
+function laminaJugador(p, d, year) {
+  const pos = d.activos.indexOf(p) + 1;
+  const s = d.porJugador[p.id] || { eagles: 0, birdies: 0, pares: 0, bogeys: 0, dobles: 0, hoyos: 0, suma: [], n: [] };
+  const mejor = Object.entries(p.netByMonth || {}).sort((a, b) => b[1] - a[1])[0] || null;
+  const hoyos = (s.n || []).map((n, i) => n ? { hoyo: i + 1, par: COURSE.pars[i], dif: s.suma[i] / n - COURSE.pars[i] } : null).filter(Boolean);
+  return {
+    pos, s, mejor,
+    hcpIni: d.hcpIni(p), hcpFin: p.currentHcp,
+    mejorHoyo: hoyos.length ? hoyos.reduce((a, b) => b.dif < a.dif ? b : a) : null,
+    peorHoyo: hoyos.length ? hoyos.reduce((a, b) => b.dif > a.dif ? b : a) : null,
+  };
+}
+
+function lienzo(W, H, titulo, sub) {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  x.fillStyle = "#f5f7f3"; x.fillRect(0, 0, W, H);
+  x.fillStyle = "#1a2e1a"; x.fillRect(0, 0, W, 210);
+  x.fillStyle = "#c3d6c3"; x.font = `600 30px ${FUENTE}`; x.fillText(sub, 56, 78);
+  x.fillStyle = "#fff"; x.font = `800 60px ${FUENTE}`;
+  let t = titulo; while (x.measureText(t).width > W - 112 && t.length > 8) t = t.slice(0, -2);
+  x.fillText(t === titulo ? t : t + "…", 56, 152);
+  return { c, x };
+}
+// Texto que se parte en líneas dentro de un ancho; devuelve la y siguiente
+function parrafo(x, texto, px, y, ancho, alto) {
+  const palabras = String(texto).split(" ");
+  let linea = "";
+  palabras.forEach(w => {
+    const prueba = linea ? linea + " " + w : w;
+    if (x.measureText(prueba).width > ancho && linea) { x.fillText(linea, px, y); y += alto; linea = w; } else linea = prueba;
+  });
+  if (linea) { x.fillText(linea, px, y); y += alto; }
+  return y;
+}
+
+async function compartirPremios(premios, year) {
+  const W = 1080;
+  // Se dibuja una vez en un lienzo de prueba para saber el alto y luego en el definitivo
+  const dibujar = (x) => {
+    let y = 270;
+    premios.forEach((pr, i) => {
+      x.fillStyle = "#4b5563"; x.font = `700 26px ${FUENTE}`; x.fillText(pr.titulo.toUpperCase(), 56, y + 30);
+      x.fillStyle = "#1a2e1a"; x.font = `800 38px ${FUENTE}`;
+      y = parrafo(x, pr.quien, 56, y + 78, W - 112, 46);
+      x.fillStyle = "#1a472a"; x.font = `500 30px ${FUENTE}`; x.fillText(pr.detalle, 56, y - 6);
+      y += 30;
+      if (i < premios.length - 1) { x.fillStyle = "#d1d5db"; x.fillRect(56, y, W - 112, 2); }
+      y += 14;
+    });
+    return y;
+  };
+  const H = dibujar(document.createElement("canvas").getContext("2d")) + 90;
+  const { c, x } = lienzo(W, H, `Temporada ${year}`, "Copa Grosspi · Premios y números del año");
+  dibujar(x);
+  x.fillStyle = "#4b5563"; x.font = `400 22px ${FUENTE}`; x.fillText("Las Lomas de La Dehesa", 56, H - 40);
+  await compartirLienzo(c, `Resumen_${year}.png`, `Resumen ${year}`);
+}
+
+async function compartirLamina(p, d, year) {
+  const L = laminaJugador(p, d, year);
+  const W = 1080, H = 1350, n = mejoresAnio(year);
+  const { c, x } = lienzo(W, H, p.name, `Copa Grosspi · Temporada ${year}`);
+  x.fillStyle = "#1a472a"; x.font = `800 150px ${FUENTE}`; x.fillText(`${L.pos}°`, 56, 400);
+  const wPos = x.measureText(`${L.pos}°`).width;
+  x.fillStyle = "#1a2e1a"; x.font = `700 44px ${FUENTE}`; x.fillText(`de ${d.activos.length} jugadores`, 86 + wPos, 340);
+  x.fillStyle = "#1a472a"; x.font = `800 52px ${FUENTE}`; x.fillText(`${p.totalNet} puntos`, 86 + wPos, 400);
+  x.fillStyle = "#4b5563"; x.font = `400 28px ${FUENTE}`; x.fillText(p.tarjetas >= n ? `suma de sus mejores ${n} tarjetas` : "suma de todas sus tarjetas", 56, 452);
+  const cajas = [
+    ["Tarjetas jugadas", String(p.tarjetas)],
+    ["Promedio neto", p.avgNet ? p.avgNet.toFixed(1) : "—"],
+    ["HCP", L.hcpIni != null && L.hcpFin != null ? `${L.hcpIni} → ${L.hcpFin}` : String(L.hcpFin ?? p.handicap ?? "—")],
+    ["Mejor tarjeta", L.mejor ? `${L.mejor[1]} pts` : "—", L.mejor ? rondaCorta(L.mejor[0]) : ""],
+  ];
+  cajas.forEach(([lbl, val, nota], i) => {
+    const bx = 56 + (i % 2) * 496, by = 500 + Math.floor(i / 2) * 210;
+    x.fillStyle = "#ffffff"; x.fillRect(bx, by, 472, 186);
+    x.fillStyle = "#4b5563"; x.font = `700 26px ${FUENTE}`; x.fillText(lbl.toUpperCase(), bx + 28, by + 52);
+    x.fillStyle = "#1a472a"; x.font = `800 70px ${FUENTE}`; x.fillText(val, bx + 28, by + 136);
+    if (nota) { const wv = x.measureText(val).width; x.fillStyle = "#4b5563"; x.font = `500 30px ${FUENTE}`; x.fillText(`en ${nota}`, bx + 44 + wv, by + 136); }
+  });
+  const res = [["Birdies o mejor", L.s.birdies + L.s.eagles, "#1f6f43"], ["Pares", L.s.pares, "#1f2937"], ["Bogeys", L.s.bogeys, "#2f5f9e"], ["Dobles o más", L.s.dobles, "#9b2c2c"]];
+  x.fillStyle = "#1a2e1a"; x.font = `700 32px ${FUENTE}`; x.fillText("Sus hoyos del año", 56, 980);
+  res.forEach(([lbl, val, col], i) => {
+    const bx = 56 + i * 248;
+    x.fillStyle = col; x.font = `800 64px ${FUENTE}`; x.fillText(String(val), bx, 1062);
+    x.fillStyle = "#374151"; x.font = `500 24px ${FUENTE}`; x.fillText(lbl, bx, 1100);
+  });
+  x.fillStyle = "#1a2e1a"; x.font = `500 30px ${FUENTE}`;
+  if (L.mejorHoyo) x.fillText(`Su mejor hoyo: el ${L.mejorHoyo.hoyo} (par ${L.mejorHoyo.par}), ${conSigno(L.mejorHoyo.dif)} sobre el par`, 56, 1180);
+  if (L.peorHoyo) x.fillText(`El que más le cuesta: el ${L.peorHoyo.hoyo} (par ${L.peorHoyo.par}), ${conSigno(L.peorHoyo.dif)} sobre el par`, 56, 1228);
+  x.fillStyle = "#4b5563"; x.font = `400 22px ${FUENTE}`; x.fillText("Las Lomas de La Dehesa", 56, H - 40);
+  await compartirLienzo(c, `${p.name.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+/g, "_")}_${year}.png`, `${p.name} · ${year}`);
+}
+
+function ResumenTemporada({ rankings, rounds, players, year, hcpData }) {
+  const d = useMemo(() => datosResumen(rankings, rounds, players, year, hcpData), [rankings, rounds, players, year, hcpData]);
+  const premios = useMemo(() => premiosResumen(d, year), [d, year]);
+  const [sel, setSel] = useState(() => lsGet(YO_KEY, null));
+  const p = d.activos.find(q => q.id === sel) || null;
+  const L = p ? laminaJugador(p, d, year) : null;
+  const fin = temporadaDe(year)?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
+  const enCurso = hoyISO() <= fin;
+  if (!d.activos.length) return (
+    <div style={S.view}>
+      <div style={S.hdr}><h1 style={S.title}>Resumen {year}</h1></div>
+      <div style={{ ...S.card, ...S.empty }}>Aún no hay tarjetas en {year}.</div>
+    </div>
+  );
+  const dato = { fontSize: 15.5, color: "#374151" };
+  return (
+    <div style={S.view}>
+      <div style={S.hdr}>
+        <h1 style={S.title}>Resumen {year}</h1>
+        <p style={S.sub}>{enCurso ? "Temporada en curso: así va hasta hoy. " : ""}{d.activos.length} jugadores · {(rounds || []).length} rondas · {d.tarjetas} tarjetas</p>
+      </div>
+
+      <div style={S.card}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <h2 style={{ ...S.cardTitle, margin: 0 }}>Premios y números</h2>
+          <button style={{ ...S.btn, ...S.btnS, display: "inline-flex", alignItems: "center", gap: 6, padding: "10px 14px" }}
+            onClick={() => compartirPremios(premios, year).catch(() => {})}><Icono n="compartir" size={20} /> Compartir</button>
+        </div>
+        {premios.map((pr, i) => (
+          <div key={pr.titulo} style={{ padding: "10px 0", borderTop: i ? "1px solid #e5e7eb" : "none" }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.03em" }}>{pr.titulo}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: "#1a2e1a", lineHeight: 1.25 }}>{pr.quien}</div>
+            <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 600 }}>{pr.detalle}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={S.card}>
+        <h2 style={{ ...S.cardTitle, margin: "0 0 2px" }}>Lámina por jugador</h2>
+        <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 10 }}>Elige un jugador para ver su año y compartirlo como imagen.</div>
+        <select style={S.input} value={p ? p.id : ""} onChange={e => setSel(e.target.value || null)} aria-label="Jugador">
+          <option value="">Elegir jugador…</option>
+          {[...d.activos].sort((a, b) => a.name.localeCompare(b.name, "es")).map(q => <option key={q.id} value={q.id}>{q.name}</option>)}
+        </select>
+        {p && L && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontSize: 20, fontWeight: 800, color: "#0f1f0f" }}>{p.name}</div>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ fontSize: 40, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{L.pos}°</div>
+              <div style={{ fontSize: 16.5, color: "#374151" }}>de {d.activos.length} · <b style={{ color: "#1a472a" }}>{p.totalNet} puntos</b></div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 10 }}>
+              {[["Tarjetas", p.tarjetas, ""], ["Promedio neto", p.avgNet ? p.avgNet.toFixed(1) : "—", ""],
+                ["HCP", L.hcpIni != null && L.hcpFin != null ? `${L.hcpIni} → ${L.hcpFin}` : (L.hcpFin ?? p.handicap ?? "—"), L.hcpIni != null ? "inicial → actual" : ""],
+                ["Mejor tarjeta", L.mejor ? `${L.mejor[1]} pts` : "—", L.mejor ? rondaCorta(L.mejor[0]) : ""]].map(([lbl, val, nota]) => (
+                <div key={lbl} style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: "10px 12px" }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.03em" }}>{lbl}</div>
+                  <div style={{ fontSize: 24, fontWeight: 800, color: "#1a472a" }}>{val}</div>
+                  {nota ? <div style={{ fontSize: 14.5, color: "#4b5563" }}>{nota}</div> : null}
+                </div>
+              ))}
+            </div>
+            <div style={{ ...dato, marginTop: 12 }}>
+              <b>{L.s.birdies + L.s.eagles}</b> birdies o mejor · <b>{L.s.pares}</b> pares · <b>{L.s.bogeys}</b> bogeys · <b>{L.s.dobles}</b> dobles o más
+            </div>
+            {L.mejorHoyo && <div style={{ ...dato, marginTop: 4 }}>Su mejor hoyo: el <b>{L.mejorHoyo.hoyo}</b> (par {L.mejorHoyo.par}), {conSigno(L.mejorHoyo.dif)} sobre el par.</div>}
+            {L.peorHoyo && <div style={{ ...dato, marginTop: 2 }}>El que más le cuesta: el <b>{L.peorHoyo.hoyo}</b> (par {L.peorHoyo.par}), {conSigno(L.peorHoyo.dif)} sobre el par.</div>}
+            <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 14, fontSize: 17, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+              onClick={() => compartirLamina(p, d, year).catch(() => {})}><Icono n="compartir" size={22} /> Compartir la lámina de {p.name.split(" ")[0]}</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ======== DISEÑO MÓVIL 2027 ========
 // Mientras se carga una tarjeta se esconde la barra inferior (el teclado usa ese espacio)
 function useModoCarga() {
@@ -1262,7 +1786,7 @@ function useModoCarga() {
 const YO_KEY = "grosspi:yo";
 
 // Ranking en filas compactas (celular): sin deslizar; el detalle por ronda se abre al tocar
-function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData }) {
+function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData, movimiento }) {
   const [abierto, setAbierto] = useState(null);
   const n = mejoresAnio(year);
   const lista = modo === "gross"
@@ -1277,17 +1801,28 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
         const cuentan = modo === "gross" ? p.best7GrossLabels : p.best7NetLabels;
         const open = abierto === p.id;
         const alternar = () => setAbierto(open ? null : p.id);
+        // Flecha de movimiento y empates: sólo en el ranking neto, que es el oficial
+        const mov = modo === "net" && movimiento ? movimiento.m[p.id] : null;
+        const empata = (q) => modo === "net" && q && q.tarjetas > 0 && p.tarjetas > 0 && q.totalNet === p.totalNet;
+        const arriba = empata(lista[i - 1]) ? lista[i - 1] : null;
+        const abajo = empata(lista[i + 1]) ? lista[i + 1] : null;
         return (
           <div key={p.id} style={{ borderBottom: "1px solid #e5e9e3" }}>
             <div role="button" tabIndex={0} aria-expanded={open} onClick={alternar}
               onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } }}
               style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 2px", minHeight: 64, cursor: "pointer" }}>
-              <div style={{ width: 30, textAlign: "center", fontWeight: 800, color: "#1f2937", fontSize: i < 3 ? 22 : 17 }}>
-                {i < 3 ? <Medalla i={i} /> : i + 1}
+              <div style={{ width: 32, textAlign: "center" }}>
+                <div style={{ fontWeight: 800, color: "#1f2937", fontSize: i < 3 ? 22 : 17 }}>{i < 3 ? <Medalla i={i} /> : i + 1}</div>
+                {mov ? (
+                  <div className="denso" aria-label={mov > 0 ? `Subió ${mov} ${mov === 1 ? "puesto" : "puestos"}` : `Bajó ${-mov} ${mov === -1 ? "puesto" : "puestos"}`}
+                    style={{ fontSize: 12.5, fontWeight: 800, lineHeight: 1.1, marginTop: 2, whiteSpace: "nowrap", color: mov > 0 ? "#1f6f43" : "#9b2c2c" }}>
+                    {mov > 0 ? "▲" : "▼"}{Math.abs(mov)}
+                  </div>
+                ) : null}
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: 16.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
-                <div style={{ fontSize: 14.5, color: "#4b5563" }}>HCP {p.currentHcp ?? hcpData?.[p.id]?.inicial ?? p.handicap ?? "—"} · {p.tarjetas} {p.tarjetas === 1 ? "tarjeta" : "tarjetas"}</div>
+                <div style={{ fontSize: 14.5, color: "#4b5563" }}>HCP {p.currentHcp ?? hcpData?.[p.id]?.inicial ?? p.handicap ?? "—"} · {p.tarjetas} {p.tarjetas === 1 ? "tarjeta" : "tarjetas"}{arriba || abajo ? " · empate" : ""}</div>
               </div>
               <div style={{ fontWeight: 800, color: "#1a472a", fontSize: 21 }}>{pts}</div>
               <span style={{ color: "#4b5563", display: "flex", transform: open ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}><Icono n="abajo" size={22} sw={2.2} /></span>
@@ -1310,6 +1845,12 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
                   })}
                   {!Object.keys(porRonda || {}).length && <span style={{ fontSize: 15.5, color: "#4b5563" }}>Sin tarjetas este año.</span>}
                 </div>
+                {(arriba || abajo) && (
+                  <div style={{ fontSize: 15.5, color: "#1f2937", marginTop: 10, lineHeight: 1.4 }}>
+                    {arriba && <div><b>Empate en {p.totalNet} puntos con {arriba.name}</b>, que queda arriba por {explicarDesempate(arriba, p)}.</div>}
+                    {abajo && <div><b>Empate en {p.totalNet} puntos con {abajo.name}</b>: queda arriba por {explicarDesempate(p, abajo)}.</div>}
+                  </div>
+                )}
                 <button style={{ ...S.btn, ...S.btnS, width: "100%", marginTop: 10, fontSize: 16 }} onClick={() => nav("player-detail", { pid: p.id })}>
                   Ver ficha de {p.name}
                 </button>
@@ -1322,29 +1863,41 @@ function RankingCompacto({ rankings, nav, year, limite, modo = "net", hcpData })
   );
 }
 
-function RankingView({ rankings, nav, year, hcpData }) {
+function RankingView({ rankings, nav, year, hcpData, movimiento }) {
   const [modo, setModo] = useState("net");
   const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
+  const hayTarjetas = rankings.some(p => p.tarjetas > 0);
   return (
     <div style={S.view}>
       <div style={S.hdr}>
         <h1 style={S.title}>Ranking {year}</h1>
         <p style={S.sub}>Suma de las mejores {mejoresAnio(year)} tarjetas. Toca un jugador para ver sus rondas.</p>
       </div>
-      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center", flexWrap: "wrap" }}>
         {[["net", "Neto"], ["gross", "Gross"]].map(([k, l]) => (
           <button key={k} style={{ ...S.chip, ...(modo === k ? chipOn : {}) }} onClick={() => setModo(k)}>{l}</button>
         ))}
+        {hayTarjetas && (
+          <button style={{ ...S.btn, ...S.btnS, marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, padding: "10px 14px" }}
+            onClick={() => compartirRanking(rankings, year, modo).catch(() => {})}>
+            <Icono n="compartir" size={20} /> Compartir
+          </button>
+        )}
       </div>
+      {modo === "net" && movimiento && Object.values(movimiento.m).some(Boolean) && (
+        <div style={{ fontSize: 14.5, color: "#374151", marginBottom: 8 }}>
+          <b style={{ color: "#1f6f43" }}>▲</b> <b style={{ color: "#9b2c2c" }}>▼</b> Puestos que subió o bajó cada uno con la última ronda cargada ({movimiento.desde}).
+        </div>
+      )}
       <div style={{ ...S.card, padding: "4px 12px" }}>
-        <RankingCompacto rankings={rankings} nav={nav} year={year} modo={modo} hcpData={hcpData} />
+        <RankingCompacto rankings={rankings} nav={nav} year={year} modo={modo} hcpData={hcpData} movimiento={movimiento} />
       </div>
     </div>
   );
 }
 
 // Mi temporada: la pantalla del jugador. Se elige el nombre una vez y queda en el teléfono.
-function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
+function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIndex, rounds }) {
   const [yo, setYoState] = useState(() => lsGet(YO_KEY, null));
   const setYo = (v) => { setYoState(v); lsSet(YO_KEY, v); };
   const [cambiando, setCambiando] = useState(false);
@@ -1386,6 +1939,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
         </div>
         <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 44, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
+      <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
         <div style={{ fontSize: 34, fontWeight: 800, color: "#1a472a", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
         <div style={{ fontSize: 13, color: "#4b5563" }}>
@@ -1424,6 +1978,13 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData }) {
             {entradas.map(([rn, v]) => <span key={rn} style={{ flex: 1, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br />{v}</span>)}
           </div>
           {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris las que hoy se descartan: {descartadas.map(([rn, v]) => `${rondaCorta(rn)} (${v})`).join(", ")}</div>}
+        </div>
+      )}
+      {!cerrada && jugados > 0 && (
+        <div style={{ marginTop: 12, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f0f7f0", borderRadius: 10, padding: "10px 12px", lineHeight: 1.4 }}>
+          {jugados >= n
+            ? <><b>Para sumar puntos necesitas {Math.min(...me.best7Net) + 1} o más.</b> Esa tarjeta reemplazaría a la más baja de las {n} que hoy cuentan ({Math.min(...me.best7Net)}).</>
+            : <><b>Todas tus tarjetas suman.</b> Te {n - jugados === 1 ? "falta 1" : `faltan ${n - jugados}`} para completar las {n} que cuentan.</>}
         </div>
       )}
       {cerrada ? (
@@ -1551,7 +2112,7 @@ function AvisoPicado({ ed, year, nav }) {
   );
 }
 
-function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado}) {
+function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado, pendingIndex, movimiento}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
   const months = year === 2025
@@ -1564,8 +2125,9 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
     <div style={S.view}>
       <div style={S.hdr}><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={S.sub}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
 
-      <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} />
+      <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} pendingIndex={pendingIndex} rounds={rounds} />
       <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
+      <FechaEnCurso year={year} rounds={rounds} players={players} nav={nav} />
 
       {/* Summary */}
       {/* En el celular se esconde "Jugadores" y los otros tres quedan en una fila */}
@@ -1599,7 +2161,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
           <h2 style={{...S.cardTitle,margin:0}}>Ranking {year}</h2>
           <button style={S.link} onClick={()=>nav("ranking")}>Ver todos →</button>
         </div>
-        <RankingCompacto rankings={rankings} nav={nav} year={year} limite={10} hcpData={hcp2026} />
+        <RankingCompacto rankings={rankings} nav={nav} year={year} limite={10} hcpData={hcp2026} movimiento={movimiento} />
       </div>
 
       {/* Ranking */}
@@ -2862,7 +3424,7 @@ function AvisoTemporadaCerrada() {
   );
 }
 
-function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }) {
+function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, pendingIndex }) {
   const [step, setStep] = useState(1);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [count, setCount] = useState(null);
@@ -2978,6 +3540,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds }
         <p style={S.sub}>Paso a paso. Si además ingresas los golpes, el admin solo tiene que revisarlos.</p>
       </div>
       {step === 1 && <AvisoTemporadaCerrada />}
+      {step === 1 && <TarjetasEnRevision pendingIndex={pendingIndex} players={players} />}
 
       {sent && (
         <div style={{backgroundColor:"#f1f7f2",border:"1px solid #a9cdb5",borderRadius:10,padding:"14px 18px",marginBottom:16,textAlign:"center"}}>
@@ -3794,9 +4357,9 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
                   </div>
                   <div style={{display:"flex",gap:6}}>
                     <button onClick={e=>{e.stopPropagation();approveRequest(req);}}
-                      style={{padding:"5px 12px",borderRadius:6,border:"none",backgroundColor:"#1a472a",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>✓ Cargar</button>
+                      style={{padding:"8px 16px",minHeight:44,borderRadius:8,border:"none",backgroundColor:"#1a472a",color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer"}}>✓ Cargar</button>
                     <button onClick={e=>{e.stopPropagation();rejectRequest(req);}}
-                      style={{padding:"5px 10px",borderRadius:6,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#9b2c2c",fontSize:12,cursor:"pointer"}}>✕</button>
+                      style={{padding:"8px 14px",minHeight:44,minWidth:44,borderRadius:8,border:"1px solid #e0b4ae",backgroundColor:"#fef2f2",color:"#9b2c2c",fontSize:13,fontWeight:700,cursor:"pointer"}}>✕</button>
                   </div>
                 </div>
                 {previewReq?.id===req.id && req.photo && (
