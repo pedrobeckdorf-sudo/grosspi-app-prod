@@ -2086,7 +2086,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
   const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
   const datos = [
     ["HCP", me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—", ""],
-    ["Tarjetas", jugados, jugados > n ? `(${n} cuentan)` : ""],
+    ["Tarjetas", jugados, ""],
     cerrada ? ["Promedio", me.avgNet ? me.avgNet.toFixed(1) : "—", ""] : ["Faltan", quedan, quedan === 1 ? "fecha" : "fechas"],
   ];
   return (
@@ -2105,8 +2105,8 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
             <div style={{ fontSize: 32, fontWeight: 800, color: "#8a6508", lineHeight: 1.1 }}>{jugados ? `${idx + 1}°` : "—"}</div>
             <div style={{ fontSize: 13, color: "#4b5563", flex: "1 1 180px", minWidth: 0 }}>
-              {jugados ? <>de {conTarjetas} · <b style={{ color: "#1f2933" }}>{me.totalNet} pts</b> (mejores {n})</> : "Aún sin tarjetas este año"}
-              {dif != null && dif >= 0 && <> · {dif === 0 ? "mismos puntos que el 3°" : `a ${dif} ${dif === 1 ? "punto" : "puntos"} del 3°`}</>}
+              {jugados ? <>de {conTarjetas} · <b style={{ color: "#1f2933" }}>{me.totalNet} pts</b></> : "Aún sin tarjetas este año"}
+              {dif != null && dif >= 0 && <> · {dif === 0 ? "igual que el 3°" : `a ${dif} ${dif === 1 ? "pt" : "pts"} del 3°`}</>}
             </div>
           </div>
           <div className="denso mt-datos" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
@@ -2133,7 +2133,6 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
           </div>
         )}
       </div>
-      {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris, las tarjetas que hoy se descartan.</div>}
       {!cerrada && jugados > 0 && (
         <div style={{ marginTop: 8, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f7f3e9", borderRadius: 10, padding: "8px 12px", lineHeight: 1.4 }}>
           {jugados >= n
@@ -2439,6 +2438,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const hoy = hoyISO();
   const [form, setForm] = useState(null); // { date, sel }
   const [editando, setEditando] = useState(null); // id de la salida a la que se le están poniendo las rondas
+  const [verTodas, setVerTodas] = useState(false);
   const [nota, setNota] = useState(null);
   const avisar = async (texto) => {
     setAviso(null); setNota(null);
@@ -2523,7 +2523,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
       )}
       {nota && <div role="status" style={{ marginTop: 8, padding: "8px 12px", borderRadius: 8, backgroundColor: "#fbf7ea", border: "1px solid #d9c48f", color: "#1f2937", fontSize: 15.5 }}>{nota}</div>}
       {!form && !lista.length && <div style={{ fontSize: 15.5, color: "#4b5563", marginTop: 4 }}>Nadie ha agendado una salida todavía.</div>}
-      {lista.map(s => {
+      {(verTodas ? lista : lista.slice(0, 2)).map(s => {
         const jug = jugadoresSalida(s);
         const dentro = !!yo && jug.includes(yo), cupos = Math.max(0, MAX_GRUPO - jug.length), cl = climaDe(s.date);
         const amist = salidaAmistosa(s);
@@ -2568,6 +2568,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
         );
       })}
       {!yo && !isAdmin && lista.length > 0 && <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 8 }}>Elige tu nombre en “Mi temporada” para poder sumarte.</div>}
+      {lista.length > 2 && <button style={{ ...S.link, display: "block", width: "100%", minHeight: 44, marginTop: 6, textAlign: "center" }} aria-expanded={verTodas} onClick={() => setVerTodas(t => !t)}>{verTodas ? "Ver menos" : `Ver las ${lista.length} salidas`}</button>}
       {!form && <button style={{ ...S.btn, ...S.btnS, width: "100%", minHeight: 52, marginTop: 12, backgroundColor: "#fff", color: "#1a472a", border: "2px solid #1a472a", fontSize: 16.5, fontWeight: 700 }} onClick={abrir}>+ Agendar salida</button>}
       {!form && <PronosticoFinde d={clima} dentro />}
     </div>
@@ -2625,38 +2626,51 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
           </div>
         );
       })}
-      {jugando.map(v => (
-        <div key={v.id} style={{ ...S.card, padding: "12px 14px" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <div>
-              <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
-                {v.date === hoy
-                  ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#a8322d" }} /> En juego ahora{v.roundName ? ` · ${v.roundName}` : ""}</>
-                  : <>Tarjeta del {fechaCorta(v.date)} sin enviar{v.roundName ? ` · ${v.roundName}` : ""}</>}
-              </div>
-              <div style={{ fontSize: 14.5, color: "#4b5563" }}>{v.date === hoy ? `${anotadoresVivo(v).length > 1 ? "Anotan" : "Anota"} ${juntar(anotadoresVivo(v).map(nombre))}. Aún no cuenta para el ranking.` : "Falta terminarla y enviarla al administrador."}</div>
-            </div>
-            <button style={S.link} aria-expanded={abierta === v.id} onClick={() => setAbierta(abierta === v.id ? null : v.id)}>{abierta === v.id ? "Ocultar" : "Ver tarjeta"}</button>
-          </div>
-          <AccionesVivo v={v} yo={yo} onAbrir={(pedir) => abrir(v, pedir)} />
-          {v.playerIds.map(pid => {
-            const { f, r, jugados } = res(v, pid);
+      {jugando.length > 0 && (
+        <div style={{ ...S.card, padding: "10px 14px" }}>
+          {jugando.map((v, i) => {
+            const filas = v.playerIds.map(pid => ({ pid, ...res(v, pid) }));
+            const hoyo = Math.max(0, ...filas.map(x => x.jugados)), ver = abierta === v.id;
+            const breve = (pid) => nombreBreve(nombre(pid), players.map(p => p.name));
             return (
-              <div key={pid} style={{ padding: "8px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <Iniciales name={nombre(pid)} id={pid} />
+              <div key={v.id} style={i ? { borderTop: "1px solid #eef0ec", marginTop: 8, paddingTop: 8 } : undefined}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: 16.5 }}>{nombre(pid)}</div>
-                    <div style={{ fontSize: 14.5, color: "#4b5563" }}>{jugados ? `${jugados === 18 ? "Terminó" : `Hoyo ${jugados} de 18`} · ${r.strokes} golpes` : duenoVivo(v, pid) === "-" ? "Nadie le anota todavía" : "Aún no parte"}</div>
+                    <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      {v.date === hoy
+                        ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#a8322d", flexShrink: 0 }} /> En juego ahora{hoyo ? ` · ${hoyo === 18 ? "terminando" : `hoyo ${hoyo}`}` : ""}</>
+                        : <>Tarjeta del {fechaCorta(v.date)} sin enviar</>}
+                    </div>
+                    <div style={{ fontSize: 15.5, color: "#1f2937" }}>
+                      {filas.map((x, j) => <React.Fragment key={x.pid}>{j > 0 ? " · " : ""}<span style={{ whiteSpace: "nowrap" }}>{breve(x.pid)} <b>{x.jugados ? x.r.net : "–"}</b></span></React.Fragment>)}
+                    </div>
                   </div>
-                  <div style={{ fontWeight: 800, color: "#1f2933", fontSize: 21, whiteSpace: "nowrap" }}>{r.net} <span style={{ fontSize: 14.5, fontWeight: 600, color: "#4b5563" }}>pts</span></div>
+                  <button style={{ ...S.link, whiteSpace: "nowrap" }} aria-expanded={ver} onClick={() => setAbierta(ver ? null : v.id)}>{ver ? "Ocultar" : "Ver tarjeta"}</button>
                 </div>
-                {abierta === v.id && jugados > 0 && <div style={{ marginTop: 8 }}><TarjetaHoyos golpes={f} /></div>}
+                <AccionesVivo v={v} yo={yo} onAbrir={(pedir) => abrir(v, pedir)} />
+                {ver && (
+                  <div style={{ marginTop: 6 }}>
+                    <div style={{ fontSize: 14.5, color: "#4b5563" }}>{v.roundName ? `${v.roundName} · ` : ""}{v.date === hoy ? `${anotadoresVivo(v).length > 1 ? "Anotan" : "Anota"} ${juntar(anotadoresVivo(v).map(nombre))}. Aún no cuenta para el ranking.` : "Falta terminarla y enviarla al administrador."}</div>
+                    {filas.map(({ pid, f, r, jugados }) => (
+                      <div key={pid} style={{ padding: "8px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <Iniciales name={nombre(pid)} id={pid} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 700, fontSize: 16.5 }}>{nombre(pid)}</div>
+                            <div style={{ fontSize: 14.5, color: "#4b5563" }}>{jugados ? `${jugados === 18 ? "Terminó" : `Hoyo ${jugados} de 18`} · ${r.strokes} golpes` : duenoVivo(v, pid) === "-" ? "Nadie le anota todavía" : "Aún no parte"}</div>
+                          </div>
+                          <div style={{ fontWeight: 800, color: "#1f2933", fontSize: 21, whiteSpace: "nowrap" }}>{r.net} <span style={{ fontSize: 14.5, fontWeight: 600, color: "#4b5563" }}>pts</span></div>
+                        </div>
+                        {jugados > 0 && <div style={{ marginTop: 8 }}><TarjetaHoyos golpes={f} /></div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
-      ))}
+      )}
     </>
   );
 }
