@@ -1234,7 +1234,7 @@ export default function App() {
         {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcpYear} availableYears={availableYears} />}
         {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcpYear} />}
         {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} enVivo={enVivo} guardarVivo={guardarVivo} />}
-        {view==="manual" && !isAdmin && <PlayerPhotoUpload players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={pendingIndex}
+        {view==="manual" && !isAdmin && <PlayerPhotoUpload salidas={salidas} players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={pendingIndex}
           enVivo={enVivo} guardarVivo={guardarVivo} hcpData={hcpYear} enviarSolicitudes={enviarSolicitudes} />}
         {view==="mas" && <MasView nav={nav} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
         {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
@@ -2425,10 +2425,16 @@ function SelectorHoyos({ sel, onToggle }) {
 }
 const errorGuardar = (e) => (e && e.message === "TIMEOUT" ? "Sin señal: no se pudo guardar. Intenta de nuevo." : "No se pudo guardar. Intenta de nuevo.");
 
+const AMISTOSO = "Amistoso";
+// Qué juega cada uno en una salida agendada: lo que se le indicó; si no, amistoso cuando la salida entera se agendó así
+const rondaSalida = (s, pid) => (s.rondas && Object.prototype.hasOwnProperty.call(s.rondas, pid) ? s.rondas[pid] || "" : s.amistoso ? AMISTOSO : s.roundName || "");
+const salidaAmistosa = (s) => { const j = jugadoresSalida(s); return j.length > 0 && j.every(pid => rondaSalida(s, pid) === AMISTOSO); };
+
 function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }) {
   const yo = lsGet(YO_KEY, null);
   const hoy = hoyISO();
-  const [form, setForm] = useState(null); // { date, roundName, sel }
+  const [form, setForm] = useState(null); // { date, sel }
+  const [editando, setEditando] = useState(null); // id de la salida a la que se le están poniendo las rondas
   const [aviso, setAviso] = useState(null);
   const [ocupado, setOcupado] = useState(false);
   const lista = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoy && jugadoresSalida(s).length > 0)
@@ -2445,8 +2451,10 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
     return out;
   })();
   const rondasDe = (date) => rondasAnio(anioDeFecha(date) || year);
-  const rondaDefecto = (date) => rondaPorFecha(date, rondasDe(date)) || rondasDe(date)[0] || "";
-  const abrir = () => { const date = proximos[0] || hoy; setAviso(null); setForm({ date, roundName: rondaDefecto(date), sel: yo ? [yo] : [] }); };
+  // La ronda es de cada jugador (uno puede ir por la fecha del mes y otro por una adicional) y se pone después de agendar
+  const rondaDe = rondaSalida;
+  const rondaCorta = (rn) => String(rn || "").split(" - ")[0].replace("Adicional", "Adic.");
+  const abrir = () => { const date = proximos[0] || hoy; setAviso(null); setEditando(null); setForm({ date, amistoso: false, sel: yo ? [yo] : [] }); };
   const ejecutar = async (fn) => {
     if (ocupado) return;
     setOcupado(true); setAviso(null);
@@ -2454,7 +2462,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   };
   const publicar = () => ejecutar(async () => {
     const id = "sal" + Date.now();
-    await guardarSalida(id, { id, date: form.date, roundName: form.roundName || "", playerIds: form.sel, creadoPor: yo || (isAdmin ? "admin" : ""), creadoAt: new Date().toISOString() });
+    await guardarSalida(id, { id, date: form.date, ...(form.amistoso ? { amistoso: true } : {}), playerIds: form.sel, creadoPor: yo || (isAdmin ? "admin" : ""), creadoAt: new Date().toISOString() });
     setForm(null);
   });
   const sumarme = (s) => ejecutar(() => guardarSalida(`${s.id}/cambios/${yo}`, "in"));
@@ -2474,15 +2482,17 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué día?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
             {proximos.map(d => (
-              <button key={d} style={{ ...S.chip, fontSize: 15.5, ...(form.date === d ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, date: d, roundName: rondaDefecto(d) }))}>{fechaCorta(d)}</button>
+              <button key={d} style={{ ...S.chip, fontSize: 15.5, ...(form.date === d ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, date: d }))}>{fechaCorta(d)}</button>
             ))}
             <input type="date" aria-label="Otro día" min={hoy} value={form.date} style={{ ...S.input, width: "auto", flex: "1 1 150px" }}
-              onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d, roundName: rondaDefecto(d) })); }} />
+              onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d })); }} />
           </div>
-          <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué ronda?</div>
-          <select aria-label="Ronda de la salida" style={{ ...S.input, marginBottom: 12, backgroundColor: "#fff" }} value={form.roundName} onChange={e => setForm(f => ({ ...f, roundName: e.target.value }))}>
-            {rondasDe(form.date).map(rn => <option key={rn} value={rn}>{rn}</option>)}
-          </select>
+          <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+            <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>Copa Grosspi</button>
+            <button aria-pressed={!!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: true }))}>Amistoso</button>
+          </div>
+          <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>{form.amistoso ? "No cuenta para la copa: es sólo para avisar que van a jugar." : "La ronda que juega cada uno se pone después, en la misma salida."}</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Quiénes van? <span style={{ fontWeight: 500, color: "#4b5563" }}>· {form.sel.length} de {MAX_GRUPO}</span></div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
             {[...players].sort((a, b) => a.name.localeCompare(b.name, "es")).map(p => {
@@ -2495,7 +2505,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button style={{ ...S.btn, ...S.btnS }} onClick={() => setForm(null)}>Cancelar</button>
-            <button style={{ ...S.btn, ...S.btnP, flex: 1, opacity: !form.sel.length || ocupado ? 0.45 : 1 }} disabled={!form.sel.length || ocupado} onClick={publicar}>{ocupado ? "Guardando…" : "Publicar salida"}</button>
+            <button style={{ ...S.btn, ...S.btnP, flex: 1, opacity: !form.sel.length || ocupado ? 0.45 : 1 }} disabled={!form.sel.length || ocupado} onClick={publicar}>{ocupado ? "Guardando…" : form.amistoso ? "Publicar amistoso" : "Publicar salida"}</button>
           </div>
         </div>
       )}
@@ -2503,18 +2513,46 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
       {lista.map(s => {
         const jug = jugadoresSalida(s);
         const dentro = !!yo && jug.includes(yo), cupos = Math.max(0, MAX_GRUPO - jug.length), cl = climaDe(s.date);
-        const texto = `Copa Grosspi: salida el ${fechaCorta(s.date)}${s.roundName ? ` (${s.roundName})` : ""}. Van: ${jug.map(nombre).join(", ")}. ${cupos > 0 ? `Quedan ${cupos} ${cupos === 1 ? "cupo" : "cupos"}.` : "Completa."} https://grosspi.vercel.app`;
+        const amist = salidaAmistosa(s);
+        const conRonda = jug.filter(pid => rondaDe(s, pid)), puedeRondas = isAdmin || (!!yo && (jug.includes(yo) || s.creadoPor === yo));
+        const texto = `Copa Grosspi: ${amist ? "amistoso" : "salida"} el ${fechaCorta(s.date)}. Van: ${jug.map(pid => `${nombre(pid)}${!amist && rondaDe(s, pid) ? ` (${rondaCorta(rondaDe(s, pid))})` : ""}`).join(", ")}. ${cupos > 0 ? (cupos === 1 ? "Queda 1 cupo." : `Quedan ${cupos} cupos.`) : "Completa."} https://grosspi.vercel.app`;
         return (
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}{s.roundName ? ` · ${s.roundName}` : ""}</div>
+              <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}
+                {amist && <span style={{ fontSize: 14.5, fontWeight: 700, color: "#374151", backgroundColor: "#e9ece6", border: "1px solid #cfd6ca", borderRadius: 999, padding: "2px 10px" }}>Amistoso</span>}</div>
               {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
             </div>
-            <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>{breves(jug)}</div>
+            <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
+              {jug.map((pid, i) => (
+                <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}{!amist && rondaDe(s, pid) ? <b style={{ color: rondaDe(s, pid) === AMISTOSO ? "#4b5563" : "#1a472a", fontWeight: 700, whiteSpace: "nowrap" }}> · {rondaCorta(rondaDe(s, pid))}</b> : null}</span>
+              ))}
+            </div>
+            {amist && <div style={{ fontSize: 14.5, color: "#4b5563" }}>No cuenta para la copa</div>}
+            {conRonda.length < jug.length && <div style={{ fontSize: 14.5, color: "#4b5563" }}>{conRonda.length ? `Sin ronda todavía: ${jug.filter(pid => !rondaDe(s, pid)).map(pid => nombreBreve(nombre(pid), todos)).join(", ")}` : "Rondas por definir"}</div>}
+            {editando === s.id && puedeRondas && (
+              <div style={{ marginTop: 8, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
+                <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué ronda juega cada uno?</div>
+                {jug.map(pid => (
+                  <label key={pid} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, fontSize: 15.5 }}>
+                    <span style={{ flex: "1 1 0", minWidth: 0, fontWeight: 600 }}>{nombreBreve(nombre(pid), todos)}</span>
+                    <select aria-label={`Ronda de ${nombre(pid)}`} style={{ ...S.input, width: "auto", flex: "1.4 1 0", minWidth: 0, backgroundColor: "#fff" }} value={rondaDe(s, pid)}
+                      onChange={e => { const v = e.target.value; ejecutar(() => guardarSalida(`${s.id}/rondas/${pid}`, v)); }}>
+                      <option value="">Por definir</option>
+                      {rondasDe(s.date).map(rn => <option key={rn} value={rn}>{rn}</option>)}
+                      <option value={AMISTOSO}>Amistoso</option>
+                    </select>
+                  </label>
+                ))}
+                <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 8 }}>Se guarda al elegir. Es sólo un aviso para el grupo: la ronda definitiva se confirma al enviar la tarjeta.</div>
+                <button style={{ ...S.btn, ...S.btnP, width: "100%" }} onClick={() => setEditando(null)}>Listo</button>
+              </div>
+            )}
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
               <span style={{ fontSize: 14.5, color: cupos > 0 ? "#1f6f43" : "#4b5563", fontWeight: 600, marginRight: "auto" }}>{cupos > 0 ? `${cupos === 1 ? "Queda 1 cupo" : `Quedan ${cupos} cupos`}` : "Completa"}</span>
               {yo && !dentro && cupos > 0 && <button style={{ ...btnChico, backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" }} disabled={ocupado} onClick={() => sumarme(s)}>Me sumo</button>}
               {dentro && <button style={btnChico} disabled={ocupado} onClick={() => bajarme(s)}>Me bajo</button>}
+              {puedeRondas && editando !== s.id && <button style={btnChico} onClick={() => { setForm(null); setEditando(s.id); }}>{amist ? "Cambiar" : conRonda.length ? "Cambiar rondas" : "Poner rondas"}</button>}
               <a href={`https://wa.me/?text=${encodeURIComponent(texto)}`} target="_blank" rel="noopener noreferrer" style={{ ...btnChico, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Avisar</a>
               {(isAdmin || (yo && s.creadoPor === yo)) && <button style={{ ...btnChico, color: "#9b2c2c", borderColor: "#e0b4ae" }} disabled={ocupado}
                 onClick={() => { if (confirm("¿Borrar esta salida?")) ejecutar(() => guardarSalida(s.id, null)); }}>Borrar</button>}
@@ -2616,7 +2654,7 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
 
 // Anotar en vivo: el que anota elige al grupo, llena la tarjeta hoyo a hoyo con el teclado de siempre
 // y al final cada jugador confirma su resultado. Cada cambio queda en el teléfono y se sube al tener señal.
-function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitudes, hcpData, volver }) {
+function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitudes, hcpData, volver, salidas }) {
   const yo = lsGet(YO_KEY, null);
   const hoy = hoyISO();
   // El borrador vale aunque sea de un día anterior: si no se envió, se puede terminar y enviar después
@@ -2625,6 +2663,8 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   const [b, setB] = useState(borradorInicial); // { id, date, sel, baseRound, playerRound, grid, anotador }
   const [paso, setPaso] = useState(borradorInicial ? "anotar" : "grupo");
   const [sel, setSel] = useState(yo ? [yo] : []);
+  const [deSalida, setDeSalida] = useState(null); // id de la salida agendada de la que viene el grupo marcado
+  const tocado = useRef(false); // el usuario ya cambió el grupo a mano: no se le vuelve a sugerir encima
   const [confirmados, setConfirmados] = useState({});
   const [photo, setPhoto] = useState(null);
   const [sync, setSync] = useState("ok"); // ok | subiendo | pendiente
@@ -2695,6 +2735,16 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   };
   useEffect(() => () => clearTimeout(temporizador.current), []);
 
+  // Salidas agendadas para hoy: si estoy en una, ese grupo viene marcado; las demás se ofrecen con un toque
+  const salidasHoy = Object.values(salidas || {}).filter(s => s && s.id && s.date === hoy && jugadoresSalida(s).length > 0);
+  const miSalida = yo ? salidasHoy.find(s => jugadoresSalida(s).includes(yo) && rondaSalida(s, yo) !== AMISTOSO) : null;
+  const grupoDe = (s) => jugadoresSalida(s).filter(pid => rondaSalida(s, pid) !== AMISTOSO && (pid === yo || !ocupado(pid))).slice(0, MAX_GRUPO);
+  const usarSalida = (s) => { tocado.current = true; setSel(grupoDe(s)); setDeSalida(s.id); setAnoto(null); };
+  const miSalidaId = miSalida ? miSalida.id : "";
+  useEffect(() => {
+    if (!miSalida || tocado.current || bRef.current || miVivo) return;
+    setSel(grupoDe(miSalida)); setDeSalida(miSalida.id);
+  }, [miSalidaId]); // eslint-disable-line react-hooks/exhaustive-deps
   const filasInicio = sel.filter(pid => !anoto || anoto.includes(pid));
   const empezar = () => {
     if (!sel.length || !baseRound) return;
@@ -2821,6 +2871,26 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
           <AccionesVivo v={miVivo} yo={yo} onAbrir={sumarme} />
         </div>
       )}
+      {paso === "grupo" && !miVivo && salidasHoy.length > 0 && (
+        <div style={{ ...S.card, padding: "12px 14px", backgroundColor: "#f3f7f1", borderColor: "#e1e8dd" }}>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: "#374151", marginBottom: 2 }}>{salidasHoy.length === 1 ? "Salida agendada para hoy" : "Salidas agendadas para hoy"}</div>
+          {salidasHoy.map(s => {
+            const jug = jugadoresSalida(s), usada = deSalida === s.id && grupoDe(s).length === sel.length && grupoDe(s).every(pid => sel.includes(pid));
+            const amist = salidaAmistosa(s), algunos = !amist && jug.some(pid => rondaSalida(s, pid) === AMISTOSO);
+            return (
+              <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0" }}>
+                <div style={{ flex: 1, minWidth: 0, fontSize: 15.5, color: "#1f2937" }}>
+                  <b>{juntar(jug.map(pid => nombreBreve(nameOf(pid), todos)))}</b>
+                  {usada && <div style={{ fontSize: 14.5, color: "#1f6f43", fontWeight: 600 }}>✓ Ya está marcado abajo. Puedes cambiarlo.</div>}
+                  {amist && <div style={{ fontSize: 14.5, color: "#4b5563" }}>Amistoso: no se anota para la copa.</div>}
+                  {algunos && <div style={{ fontSize: 14.5, color: "#4b5563" }}>{juntar(jug.filter(pid => rondaSalida(s, pid) === AMISTOSO).map(pid => nombreBreve(nameOf(pid), todos)))} va de amistoso: no se marca.</div>}
+                </div>
+                {!usada && !amist && grupoDe(s).length > 0 && <button style={{ ...S.btn, ...S.btnS, padding: "8px 14px", minHeight: 44, whiteSpace: "normal" }} onClick={() => usarSalida(s)}>Usar este grupo</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {paso === "grupo" && (
         <>
           <div style={S.card}>
@@ -2830,7 +2900,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
                 const on = sel.includes(p.id), no = !on && (sel.length >= MAX_GRUPO || ocupado(p.id));
                 return (
                   <button key={p.id} disabled={no} aria-pressed={on} style={{ ...S.chip, fontSize: 15.5, padding: "8px 12px", ...(on ? chipOn : {}), opacity: no ? 0.45 : 1 }}
-                    onClick={() => setSel(s => (on ? s.filter(x => x !== p.id) : [...s, p.id]))}>{nombreBreve(p.name, todos)}{ocupado(p.id) && !on ? " (ya en juego)" : ""}</button>
+                    onClick={() => { tocado.current = true; setSel(s => (on ? s.filter(x => x !== p.id) : [...s, p.id])); }}>{nombreBreve(p.name, todos)}{ocupado(p.id) && !on ? " (ya en juego)" : ""}</button>
                 );
               })}
             </div>
@@ -4625,7 +4695,7 @@ function AvisoTemporadaCerrada() {
   );
 }
 
-function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, pendingIndex, enVivo, guardarVivo, hcpData, enviarSolicitudes }) {
+function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, pendingIndex, enVivo, guardarVivo, hcpData, enviarSolicitudes, salidas }) {
   // null = elegir · "vivo" = anotar hoyo a hoyo · "foto" = enviar la tarjeta al terminar
   const [modo, setModo] = useState(() => { const bv = lsGet(VIVO_BORRADOR_KEY, null); return bv && bv.id ? "vivo" : null; });
   const [step, setStep] = useState(1);
@@ -4736,7 +4806,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, 
 
   const PASOS = ["Cuántos jugaron", "Quiénes jugaron", "Qué ronda", "Foto"];
 
-  if (modo === "vivo") return <TarjetaEnVivo players={players} allRounds={allRounds || yearRounds} enVivo={enVivo} guardarVivo={guardarVivo} enviarSolicitudes={enviarSolicitudes} hcpData={hcpData} volver={() => setModo(null)} />;
+  if (modo === "vivo") return <TarjetaEnVivo players={players} allRounds={allRounds || yearRounds} enVivo={enVivo} guardarVivo={guardarVivo} enviarSolicitudes={enviarSolicitudes} hcpData={hcpData} salidas={salidas} volver={() => setModo(null)} />;
   if (modo === null) {
     const opcion = { ...S.card, display: "block", width: "100%", textAlign: "left", cursor: "pointer", padding: "16px 16px", border: "1px solid #9ca3af" };
     return (
