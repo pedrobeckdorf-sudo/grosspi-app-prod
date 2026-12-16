@@ -1845,7 +1845,7 @@ function ResumenTemporada({ rankings, rounds, players, year, hcpData }) {
               {[["Tarjetas", p.tarjetas, ""], ["Promedio neto", p.avgNet ? p.avgNet.toFixed(1) : "—", ""],
                 ["HCP", L.hcpIni != null && L.hcpFin != null ? `${L.hcpIni} → ${L.hcpFin}` : (L.hcpFin ?? p.handicap ?? "—"), L.hcpIni != null ? "inicial → actual" : ""],
                 ["Mejor tarjeta", L.mejor ? `${L.mejor[1]} pts` : "—", L.mejor ? rondaCorta(L.mejor[0]) : ""]].map(([lbl, val, nota]) => (
-                <div key={lbl} style={{ backgroundColor: "#f0f7f0", borderRadius: 10, padding: "10px 12px" }}>
+                <div key={lbl} style={{ backgroundColor: "#f7f3e9", borderRadius: 10, padding: "10px 12px" }}>
                   <div style={{ fontSize: 13, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.03em" }}>{lbl}</div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: "#1f2933" }}>{val}</div>
                   {nota ? <div style={{ fontSize: 14.5, color: "#4b5563" }}>{nota}</div> : null}
@@ -2111,7 +2111,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
           </div>
           <div className="denso mt-datos" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
             {datos.map(([l, v, nota]) => (
-              <span key={l} style={{ display: "inline-flex", alignItems: "baseline", gap: 7, whiteSpace: "nowrap", backgroundColor: "#eef5ef", border: "1px solid #d5e4d8", borderRadius: 8, padding: "4px 10px" }}>
+              <span key={l} style={{ display: "inline-flex", alignItems: "baseline", gap: 7, whiteSpace: "nowrap", backgroundColor: "#f8f5ee", border: "1px solid #e6dfcf", borderRadius: 8, padding: "4px 10px" }}>
                 <span style={{ fontSize: 12.5, fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.04em" }}>{l}</span>
                 <span><b style={{ fontSize: 18, color: "#1f2933" }}>{v}</b>{nota ? <span style={{ fontSize: 14, color: "#4b5563" }}> {nota}</span> : null}</span>
               </span>
@@ -2124,7 +2124,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
             <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 36 }}>
               {entradas.map(([rn, v]) => {
                 const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
-                return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(8, (v / maxV) * 100)}%`, borderRadius: "3px 3px 0 0", backgroundColor: cuenta ? "#1a472a" : "#cbd5c9" }} />;
+                return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: 1, height: `${Math.max(8, (v / maxV) * 100)}%`, borderRadius: "3px 3px 0 0", backgroundColor: cuenta ? "#1a472a" : "#d9d3c4" }} />;
               })}
             </div>
             <div className="denso" style={{ display: "flex", gap: 4, fontSize: 12, color: "#374151", marginTop: 2, lineHeight: 1.25 }}>
@@ -2135,7 +2135,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
       </div>
       {descartadas.length > 0 && <div style={{ fontSize: 11, color: "#4b5563", marginTop: 6 }}>En gris, las tarjetas que hoy se descartan.</div>}
       {!cerrada && jugados > 0 && (
-        <div style={{ marginTop: 8, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f0f7f0", borderRadius: 10, padding: "8px 12px", lineHeight: 1.4 }}>
+        <div style={{ marginTop: 8, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f7f3e9", borderRadius: 10, padding: "8px 12px", lineHeight: 1.4 }}>
           {jugados >= n
             ? <><b>Para sumar puntos necesitas {Math.min(...me.best7Net) + 1} o más.</b> Esa tarjeta reemplazaría a la más baja de las {n} que hoy cuentan ({Math.min(...me.best7Net)}).</>
             : <><b>Todas tus tarjetas suman.</b> Te {n - jugados === 1 ? "falta 1" : `faltan ${n - jugados}`} para completar las {n} que cuentan.</>}
@@ -2332,7 +2332,7 @@ function PronosticoFinde({ d, dentro }) {
         {elegidos.map(x => {
           const c = d.weather_code?.[x.i], mx = num(d.temperature_2m_max?.[x.i]), mn = num(d.temperature_2m_min?.[x.i]), ll = num(d.precipitation_probability_max?.[x.i]);
           return (
-            <div key={x.f} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 10px", borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd", minWidth: 0 }}>
+            <div key={x.f} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 10px", borderRadius: 10, backgroundColor: "#f7f3e9", border: "1px solid #e6dcc6", minWidth: 0 }}>
               <IconoClima c={c} />
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: 16, color: "#1a2e1a" }}>{x.f === hoy ? "Hoy " : ""}{x.dow === 6 ? "sáb" : "dom"} {x.dd}</div>
@@ -2533,7 +2533,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}
-                <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#374151", backgroundColor: "#eceee9", border: "1px solid #cfd6ca" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : "Copa Grosspi"}</span></div>
+                <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#5b4a1c", backgroundColor: "#f4eedd", border: "1px solid #e0d3ae" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : "Copa Grosspi"}</span></div>
               {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
             </div>
             <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
