@@ -2429,9 +2429,10 @@ function SelectorHoyos({ sel, onToggle }) {
 const errorGuardar = (e) => (e && e.message === "TIMEOUT" ? "Sin señal: no se pudo guardar. Intenta de nuevo." : "No se pudo guardar. Intenta de nuevo.");
 
 const AMISTOSO = "Amistoso";
+const MIN_GRUPO_VALIDO = 3; // reglamento: la tarjeta vale con al menos 3 jugadores Grosspi presentes
 // Qué juega cada uno en una salida agendada: lo que se le indicó; si no, amistoso cuando la salida entera se agendó así
-const rondaSalida = (s, pid) => (s.rondas && Object.prototype.hasOwnProperty.call(s.rondas, pid) ? s.rondas[pid] || "" : s.amistoso ? AMISTOSO : s.roundName || "");
-const salidaAmistosa = (s) => { const j = jugadoresSalida(s); return j.length > 0 && j.every(pid => rondaSalida(s, pid) === AMISTOSO); };
+const rondaSalida = (s, pid) => (s && s.amistoso ? AMISTOSO : "");
+const salidaAmistosa = (s) => !!(s && s.amistoso);
 
 function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }) {
   const yo = lsGet(YO_KEY, null);
@@ -2503,7 +2504,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>Copa Grosspi</button>
             <button aria-pressed={!!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: true }))}>Amistoso</button>
           </div>
-          <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>{form.amistoso ? "No cuenta para la copa: es sólo para avisar que van a jugar." : "La ronda que juega cada uno se pone después, en la misma salida."}</div>
+          <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>{form.amistoso ? "No cuenta para la copa: es sólo para avisar que van a jugar." : `Todo el grupo juega por la copa. La tarjeta vale con al menos ${MIN_GRUPO_VALIDO} jugadores; los demás se pueden sumar después.`}</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Quiénes van? <span style={{ fontWeight: 500, color: "#4b5563" }}>· {form.sel.length} de {MAX_GRUPO}</span></div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
             {[...players].sort((a, b) => a.name.localeCompare(b.name, "es")).map(p => {
@@ -2527,7 +2528,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
         const dentro = !!yo && jug.includes(yo), cupos = Math.max(0, MAX_GRUPO - jug.length), cl = climaDe(s.date);
         const amist = salidaAmistosa(s);
         const conRonda = jug.filter(pid => rondaDe(s, pid)), puedeRondas = isAdmin || (!!yo && (jug.includes(yo) || s.creadoPor === yo));
-        const texto = `Copa Grosspi: ${amist ? "amistoso" : "salida"} el ${fechaCorta(s.date)}. Van: ${jug.map(pid => `${nombre(pid)}${!amist && rondaDe(s, pid) ? ` (${rondaCorta(rondaDe(s, pid))})` : ""}`).join(", ")}. ${cupos > 0 ? (cupos === 1 ? "Queda 1 cupo." : `Quedan ${cupos} cupos.`) : "Completa."} https://grosspi.vercel.app`;
+        const texto = `Copa Grosspi: ${amist ? "amistoso" : "salida"} el ${fechaCorta(s.date)}. Van: ${jug.map(nombre).join(", ")}. ${cupos > 0 ? (cupos === 1 ? "Queda 1 cupo." : `Quedan ${cupos} cupos.`) : "Completa."} https://grosspi.vercel.app`;
         return (
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -2537,25 +2538,21 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             </div>
             <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
               {jug.map((pid, i) => (
-                <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}{!amist && rondaDe(s, pid) === AMISTOSO ? <span style={{ color: "#4b5563" }}> (amistoso)</span> : null}</span>
+                <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}</span>
               ))}
               <span style={{ color: cupos > 0 ? "#1f6f43" : "#4b5563", fontWeight: 600, whiteSpace: "nowrap" }}> · {cupos > 0 ? (cupos === 1 ? "queda 1 cupo" : `quedan ${cupos} cupos`) : "completa"}</span>
             </div>
+            {!amist && jug.length < MIN_GRUPO_VALIDO && <div style={{ fontSize: 14.5, color: "#7a5a06", fontWeight: 600 }}>{jug.length === MIN_GRUPO_VALIDO - 1 ? "Falta 1 jugador" : `Faltan ${MIN_GRUPO_VALIDO - jug.length} jugadores`}: la tarjeta vale con al menos {MIN_GRUPO_VALIDO}.</div>}
             {editando === s.id && puedeRondas && (
               <div style={{ marginTop: 8, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
-                <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué ronda juega cada uno?</div>
-                {jug.map(pid => (
-                  <label key={pid} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, fontSize: 15.5 }}>
-                    <span style={{ flex: "1 1 0", minWidth: 0, fontWeight: 600 }}>{nombreBreve(nombre(pid), todos)}</span>
-                    <select aria-label={`Ronda de ${nombre(pid)}`} style={{ ...S.input, width: "auto", flex: "1.4 1 0", minWidth: 0, backgroundColor: "#fff" }} value={rondaDe(s, pid)}
-                      onChange={e => { const v = e.target.value; ejecutar(() => guardarSalida(`${s.id}/rondas/${pid}`, v)); }}>
-                      <option value="">Por definir</option>
-                      {rondasDe(s.date).map(rn => <option key={rn} value={rn}>{rn}</option>)}
-                      <option value={AMISTOSO}>Amistoso</option>
-                    </select>
-                  </label>
-                ))}
-                <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 8 }}>Se guarda al elegir. Es sólo un aviso para el grupo: la ronda definitiva se confirma al enviar la tarjeta.</div>
+                <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué van a jugar?</div>
+                <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+                  <button aria-pressed={!amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(!amist ? chipOn : {}) }}
+                    onClick={() => { if (amist) ejecutar(() => guardarSalida(`${s.id}/amistoso`, null)); }}>Copa Grosspi</button>
+                  <button aria-pressed={amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(amist ? chipOn : {}) }}
+                    onClick={() => { if (!amist) ejecutar(() => guardarSalida(`${s.id}/amistoso`, true)); }}>Amistoso</button>
+                </div>
+                <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 10 }}>{amist ? "No cuenta para la copa." : "Todo el grupo juega por la copa."} Se guarda al elegir.</div>
                 <button style={{ ...S.btn, ...S.btnP, width: "100%" }} onClick={() => setEditando(null)}>Listo</button>
                 {(isAdmin || (yo && s.creadoPor === yo)) && <button style={{ ...S.link, display: "block", width: "100%", minHeight: 44, marginTop: 6, color: "#9b2c2c", textAlign: "center" }} disabled={ocupado}
                   onClick={() => { if (confirm("¿Borrar esta salida?")) { setEditando(null); ejecutar(() => guardarSalida(s.id, null)); } }}>Borrar esta salida</button>}
@@ -2955,6 +2952,11 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
                   : filasInicio.length === sel.length ? "Tú anotas los golpes de todo el grupo."
                   : `${juntar(sel.filter(pid => !filasInicio.includes(pid)).map(pid => nombreBreve(nameOf(pid), todos)))} ${sel.length - filasInicio.length === 1 ? "anota" : "anotan"} lo suyo: abre la app en su teléfono y toca “Anotar lo mío” en Inicio.`}
               </div>
+            </div>
+          )}
+          {sel.length > 0 && sel.length < MIN_GRUPO_VALIDO && (
+            <div style={{ backgroundColor: "#fbf7ea", border: "1px solid #d9c48f", borderRadius: 10, padding: "10px 14px", marginBottom: 12, color: "#1f2937", fontSize: 15.5 }}>
+              <b>Van {sel.length === 1 ? "1 jugador" : `${sel.length} jugadores`}.</b> El reglamento pide al menos {MIN_GRUPO_VALIDO} jugadores Grosspi presentes para que la tarjeta valga. Puedes seguir igual; lo revisa el administrador.
             </div>
           )}
           <StepNav onBack={volver} onNext={empezar} nextDisabled={!sel.length || !baseRound || !filasInicio.length} nextLabel="Empezar a anotar" />
