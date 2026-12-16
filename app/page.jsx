@@ -2090,15 +2090,15 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
     cerrada ? ["Promedio", me.avgNet ? me.avgNet.toFixed(1) : "—", ""] : ["Faltan", quedan, quedan === 1 ? "fecha" : "fechas"],
   ];
   return (
-    <div style={{ ...S.card, borderTop: "4px solid #1a472a", paddingTop: 10, paddingBottom: 12 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+    <div style={{ ...S.card, borderTop: "4px solid #1a472a", paddingTop: 0, paddingBottom: 12, overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, margin: "0 -16px 10px", padding: "8px 16px", backgroundColor: "#e8f0e7", borderBottom: "1px solid #d2dfd2" }}>
         <div style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 10px" }}>
           <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f", lineHeight: 1.2 }}>{nombre}</div>
           <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>Mi temporada {year}{cerrada ? " · cerrada" : ""}</div>
-          <EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} />
         </div>
         <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
+      <div style={{ display: "flex", marginBottom: 6 }}><EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} /></div>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "10px 32px" }}>
         {/* Puesto y datos, en líneas */}
         <div style={{ flex: "1 1 300px", minWidth: 0 }}>
@@ -2312,7 +2312,7 @@ function usePronostico() {
   }, []);
   return datos;
 }
-function PronosticoFinde({ d }) {
+function PronosticoFinde({ d, dentro }) {
   if (!d) return null;
   const hoy = (() => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date()); } catch { return d.time[0]; } })();
   const dias = d.time.map((f, i) => {
@@ -2323,13 +2323,16 @@ function PronosticoFinde({ d }) {
   if (!elegidos.length) return null;
   const num = (v) => (typeof v === "number" ? Math.round(v) : null);
   return (
-    <div style={{ ...S.card, padding: "12px 14px" }}>
-      <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600, marginBottom: 8 }}>Las Lomas · pronóstico del fin de semana</div>
+    <div style={dentro ? { marginTop: 12, paddingTop: 10, borderTop: "1px solid #e6ece3" } : { ...S.card, padding: "12px 14px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
+        <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 700 }}>{dentro ? "Pronóstico en Las Lomas" : "Las Lomas · pronóstico del fin de semana"}</div>
+        {dentro && <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style={{ fontSize: 14.5, color: "#4b5563" }}>Open-Meteo</a>}
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${elegidos.length}, minmax(0, 1fr))`, gap: 8 }}>
         {elegidos.map(x => {
           const c = d.weather_code?.[x.i], mx = num(d.temperature_2m_max?.[x.i]), mn = num(d.temperature_2m_min?.[x.i]), ll = num(d.precipitation_probability_max?.[x.i]);
           return (
-            <div key={x.f} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd", minWidth: 0 }}>
+            <div key={x.f} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 10px", borderRadius: 10, backgroundColor: "#f7f3e9", border: "1px solid #e6dcc6", minWidth: 0 }}>
               <IconoClima c={c} />
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: 16, color: "#1a2e1a" }}>{x.f === hoy ? "Hoy " : ""}{x.dow === 6 ? "sáb" : "dom"} {x.dd}</div>
@@ -2340,9 +2343,9 @@ function PronosticoFinde({ d }) {
           );
         })}
       </div>
-      <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 6 }}>
+      {!dentro && <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 6 }}>
         Datos de <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style={{ color: "#1a472a" }}>Open-Meteo</a>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -2435,6 +2438,17 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const hoy = hoyISO();
   const [form, setForm] = useState(null); // { date, sel }
   const [editando, setEditando] = useState(null); // id de la salida a la que se le están poniendo las rondas
+  const [nota, setNota] = useState(null);
+  const avisar = async (texto) => {
+    setAviso(null); setNota(null);
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try { await navigator.share({ text: texto }); return; } catch (e) { if (e && e.name === "AbortError") return; }
+    }
+    let copiado = false;
+    try { await navigator.clipboard.writeText(texto); copiado = true; } catch {}
+    try { window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, "_blank", "noopener"); } catch {}
+    setNota(copiado ? "Mensaje copiado. Si no se abrió WhatsApp, ábrelo y pégalo en el grupo." : "Si no se abrió WhatsApp, avisa al grupo a mano.");
+  };
   const [aviso, setAviso] = useState(null);
   const [ocupado, setOcupado] = useState(false);
   const lista = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoy && jugadoresSalida(s).length > 0)
@@ -2442,19 +2456,18 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
   const todos = players.map(p => p.name);
   const breves = (pids) => pids.map(pid => nombreBreve(nombre(pid), todos)).join(", ");
-  const proximos = (() => {
-    const out = [], b = new Date(hoy + "T12:00:00");
-    for (let i = 0; i < 8 && out.length < 2; i++) {
-      const d = new Date(b.getTime() + i * 86400000);
-      if (d.getDay() === 6 || d.getDay() === 0) out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-    }
-    return out;
+  // Por defecto, el sábado que viene (hoy mismo si es sábado); cualquier otro día se elige en el calendario
+  const sabado = (() => {
+    const d = new Date(hoy + "T12:00:00");
+    d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   })();
+  const fechaLarga = (d) => { try { return new Date(d + "T12:00:00").toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" }).replace(",", ""); } catch { return d; } };
   const rondasDe = (date) => rondasAnio(anioDeFecha(date) || year);
   // La ronda es de cada jugador (uno puede ir por la fecha del mes y otro por una adicional) y se pone después de agendar
   const rondaDe = rondaSalida;
   const rondaCorta = (rn) => String(rn || "").split(" - ")[0].replace("Adicional", "Adic.");
-  const abrir = () => { const date = proximos[0] || hoy; setAviso(null); setEditando(null); setForm({ date, amistoso: false, sel: yo ? [yo] : [] }); };
+  const abrir = () => { const date = sabado || hoy; setAviso(null); setEditando(null); setForm({ date, amistoso: false, sel: yo ? [yo] : [] }); };
   const ejecutar = async (fn) => {
     if (ocupado) return;
     setOcupado(true); setAviso(null);
@@ -2470,23 +2483,21 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const climaDe = (date) => { const i = clima && Array.isArray(clima.time) ? clima.time.indexOf(date) : -1; return i < 0 ? null : { c: clima.weather_code?.[i], mx: clima.temperature_2m_max?.[i] }; };
   const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
   const btnChico = { ...S.btn, ...S.btnS, padding: "8px 14px", minHeight: 44, fontSize: 15.5 };
+  const btnFila = { ...btnChico, flex: "1 1 auto", minWidth: 0, maxWidth: 170, padding: "8px 6px", textAlign: "center", justifyContent: "center", whiteSpace: "nowrap" };
   return (
     <div style={{ ...S.card, padding: "12px 14px" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <h2 style={{ ...S.cardTitle, margin: 0 }}>Salidas agendadas</h2>
-        {!form && <button style={S.link} onClick={abrir}>+ Agendar</button>}
       </div>
       {aviso && <div role="alert" style={{ marginTop: 8, padding: "8px 12px", borderRadius: 8, backgroundColor: "#fef2f2", border: "1px solid #e0b4ae", color: "#991b1b", fontSize: 15.5, fontWeight: 600 }}>{aviso}</div>}
       {form && (
         <div style={{ marginTop: 10, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué día?</div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
-            {proximos.map(d => (
-              <button key={d} style={{ ...S.chip, fontSize: 15.5, ...(form.date === d ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, date: d }))}>{fechaCorta(d)}</button>
-            ))}
-            <input type="date" aria-label="Otro día" min={hoy} value={form.date} style={{ ...S.input, width: "auto", flex: "1 1 150px" }}
-              onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d })); }} />
-          </div>
+          <input type="date" aria-label="Día de la salida" min={hoy} value={form.date}
+            style={{ ...S.input, display: "block", width: "100%", boxSizing: "border-box", minHeight: 50, backgroundColor: "#fff", color: "#1f2937", textAlign: "left", WebkitAppearance: "none", appearance: "none" }}
+            onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d })); }} />
+          <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 700, margin: "6px 0 2px" }}>{fechaLarga(form.date).replace(/^./, c => c.toUpperCase())}</div>
+          <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
             <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>Copa Grosspi</button>
@@ -2509,7 +2520,8 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           </div>
         </div>
       )}
-      {!form && !lista.length && <div style={{ fontSize: 15.5, color: "#4b5563", marginTop: 6 }}>Nadie ha agendado una salida. Si vas a jugar, avísale al resto.</div>}
+      {nota && <div role="status" style={{ marginTop: 8, padding: "8px 12px", borderRadius: 8, backgroundColor: "#fbf7ea", border: "1px solid #d9c48f", color: "#1f2937", fontSize: 15.5 }}>{nota}</div>}
+      {!form && !lista.length && <div style={{ fontSize: 15.5, color: "#4b5563", marginTop: 4 }}>Nadie ha agendado una salida todavía.</div>}
       {lista.map(s => {
         const jug = jugadoresSalida(s);
         const dentro = !!yo && jug.includes(yo), cupos = Math.max(0, MAX_GRUPO - jug.length), cl = climaDe(s.date);
@@ -2520,16 +2532,15 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}
-                {amist && <span style={{ fontSize: 14.5, fontWeight: 700, color: "#374151", backgroundColor: "#e9ece6", border: "1px solid #cfd6ca", borderRadius: 999, padding: "2px 10px" }}>Amistoso</span>}</div>
+                <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#374151", backgroundColor: "#eceee9", border: "1px solid #cfd6ca" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : "Copa Grosspi"}</span></div>
               {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
             </div>
             <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
               {jug.map((pid, i) => (
-                <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}{!amist && rondaDe(s, pid) ? <b style={{ color: rondaDe(s, pid) === AMISTOSO ? "#4b5563" : "#1a472a", fontWeight: 700, whiteSpace: "nowrap" }}> · {rondaCorta(rondaDe(s, pid))}</b> : null}</span>
+                <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}{!amist && rondaDe(s, pid) === AMISTOSO ? <span style={{ color: "#4b5563" }}> (amistoso)</span> : null}</span>
               ))}
+              <span style={{ color: cupos > 0 ? "#1f6f43" : "#4b5563", fontWeight: 600, whiteSpace: "nowrap" }}> · {cupos > 0 ? (cupos === 1 ? "queda 1 cupo" : `quedan ${cupos} cupos`) : "completa"}</span>
             </div>
-            {amist && <div style={{ fontSize: 14.5, color: "#4b5563" }}>No cuenta para la copa</div>}
-            {conRonda.length < jug.length && <div style={{ fontSize: 14.5, color: "#4b5563" }}>{conRonda.length ? `Sin ronda todavía: ${jug.filter(pid => !rondaDe(s, pid)).map(pid => nombreBreve(nombre(pid), todos)).join(", ")}` : "Rondas por definir"}</div>}
             {editando === s.id && puedeRondas && (
               <div style={{ marginTop: 8, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué ronda juega cada uno?</div>
@@ -2546,21 +2557,22 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
                 ))}
                 <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 8 }}>Se guarda al elegir. Es sólo un aviso para el grupo: la ronda definitiva se confirma al enviar la tarjeta.</div>
                 <button style={{ ...S.btn, ...S.btnP, width: "100%" }} onClick={() => setEditando(null)}>Listo</button>
+                {(isAdmin || (yo && s.creadoPor === yo)) && <button style={{ ...S.link, display: "block", width: "100%", minHeight: 44, marginTop: 6, color: "#9b2c2c", textAlign: "center" }} disabled={ocupado}
+                  onClick={() => { if (confirm("¿Borrar esta salida?")) { setEditando(null); ejecutar(() => guardarSalida(s.id, null)); } }}>Borrar esta salida</button>}
               </div>
             )}
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-              <span style={{ fontSize: 14.5, color: cupos > 0 ? "#1f6f43" : "#4b5563", fontWeight: 600, marginRight: "auto" }}>{cupos > 0 ? `${cupos === 1 ? "Queda 1 cupo" : `Quedan ${cupos} cupos`}` : "Completa"}</span>
-              {yo && !dentro && cupos > 0 && <button style={{ ...btnChico, backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" }} disabled={ocupado} onClick={() => sumarme(s)}>Me sumo</button>}
-              {dentro && <button style={btnChico} disabled={ocupado} onClick={() => bajarme(s)}>Me bajo</button>}
-              {puedeRondas && editando !== s.id && <button style={btnChico} onClick={() => { setForm(null); setEditando(s.id); }}>{amist ? "Cambiar" : conRonda.length ? "Cambiar rondas" : "Poner rondas"}</button>}
-              <a href={`https://wa.me/?text=${encodeURIComponent(texto)}`} target="_blank" rel="noopener noreferrer" style={{ ...btnChico, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Avisar</a>
-              {(isAdmin || (yo && s.creadoPor === yo)) && <button style={{ ...btnChico, color: "#9b2c2c", borderColor: "#e0b4ae" }} disabled={ocupado}
-                onClick={() => { if (confirm("¿Borrar esta salida?")) ejecutar(() => guardarSalida(s.id, null)); }}>Borrar</button>}
+            <div style={{ display: "flex", alignItems: "stretch", gap: 8, flexWrap: "nowrap", marginTop: 8 }}>
+              {yo && !dentro && cupos > 0 && <button style={{ ...btnFila, backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" }} disabled={ocupado} onClick={() => sumarme(s)}>Me sumo</button>}
+              {dentro && <button style={btnFila} disabled={ocupado} onClick={() => bajarme(s)}>Me bajo</button>}
+              {puedeRondas && editando !== s.id && <button style={btnFila} onClick={() => { setForm(null); setEditando(s.id); }}>Editar</button>}
+              <button style={btnFila} onClick={() => avisar(texto)}>Compartir</button>
             </div>
           </div>
         );
       })}
       {!yo && !isAdmin && lista.length > 0 && <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 8 }}>Elige tu nombre en “Mi temporada” para poder sumarte.</div>}
+      {!form && <button style={{ ...S.btn, ...S.btnS, width: "100%", minHeight: 52, marginTop: 12, backgroundColor: "#fff", color: "#1a472a", border: "2px solid #1a472a", fontSize: 16.5, fontWeight: 700 }} onClick={abrir}>+ Agendar salida</button>}
+      {!form && <PronosticoFinde d={clima} dentro />}
     </div>
   );
 }
@@ -2608,9 +2620,9 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", gap: 8 }}>
-                <button style={{ ...S.btn, ...S.btnP, flex: 1 }} onClick={() => marcar(v, "confirm")}>✓ Confirmar</button>
-                <button style={{ ...S.btn, ...S.btnS }} onClick={() => setObjetando({ id: v.id, hoyos: [] })}>Hay un error</button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button style={{ ...S.btn, ...S.btnP, flex: "1 1 130px", minWidth: 0 }} onClick={() => marcar(v, "confirm")}>✓ Confirmar</button>
+                <button style={{ ...S.btn, ...S.btnS, flex: "1 1 130px", minWidth: 0 }} onClick={() => setObjetando({ id: v.id, hoyos: [] })}>Hay un error</button>
               </div>
             )}
           </div>
@@ -3110,7 +3122,6 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} pendingIndex={pendingIndex} rounds={rounds} />
       <FechaEnCurso year={year} rounds={rounds} players={players} nav={nav} />
       <SalidasInicio salidas={salidas} players={players} guardarSalida={guardarSalida} isAdmin={isAdmin} clima={clima} year={year} />
-      <PronosticoFinde d={clima} />
 
       {year >= 2027 && !temporadaDe(year) && (
         <div style={{...S.card,borderLeft:"4px solid #b7791f",backgroundColor:"#fffbeb",fontSize:13,color:"#92400e"}}>
@@ -8120,7 +8131,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
 
 // ======== STYLES ========
 const S = {
-  app:{display:"flex",minHeight:"100vh",fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif",backgroundColor:"#f5f7f3",color:"#1a2e1a"},
+  app:{display:"flex",minHeight:"100vh",fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif",backgroundColor:"#ecf0e9",color:"#1a2e1a"},
   hamburger:{position:"fixed",top:10,left:10,zIndex:1001,width:38,height:38,borderRadius:8,border:"1px solid #d1d5db",backgroundColor:"#fff",fontSize:18,cursor:"pointer",display:"none",alignItems:"center",justifyContent:"center"},
   sidebar:{width:230,backgroundColor:"#1a2e1a",color:"#e8f0e8",display:"flex",flexDirection:"column",position:"fixed",top:0,left:0,bottom:0,zIndex:1000,transition:"transform 0.3s"},
   sidebarOpen:{transform:"translateX(0)"},
@@ -8143,7 +8154,7 @@ const S = {
   kpi:{backgroundColor:"#fff",borderRadius:10,padding:"16px 12px",textAlign:"center",border:"1px solid #e5e7eb",boxShadow:"0 1px 2px rgba(0,0,0,0.04)"},
   kpiVal:{fontSize:26,fontWeight:800,color:"#1a472a",letterSpacing:"-0.02em"},
   kpiLbl:{fontSize:12,color:"#4b5563",marginTop:2,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.04em"},
-  card:{backgroundColor:"#fff",borderRadius:10,padding:16,marginBottom:14,border:"1px solid #e5e7eb",boxShadow:"0 1px 2px rgba(0,0,0,0.04)"},
+  card:{backgroundColor:"#fff",borderRadius:14,padding:16,marginBottom:14,border:"1px solid #dbe3d7",boxShadow:"0 1px 2px rgba(16,40,24,0.07), 0 10px 22px -12px rgba(16,40,24,0.28)"},
   cardHdr:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12},
   cardTitle:{fontSize:19,fontWeight:700,color:"#0f1f0f",margin:"0 0 12px"},
   tblWrap:{overflowX:"auto",margin:"0 -4px",padding:"0 4px"},
