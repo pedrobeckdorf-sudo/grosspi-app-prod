@@ -52,10 +52,31 @@ function anioDeFecha(d) { const n = Number(String(d || "").slice(0, 4)); return 
 // Objeto HCP del año elegido con el HCP de TODAS las temporadas colgado (no enumerable, así
 // no se cuela en spreads ni en Object.entries). calcDynamicHcp lo usa para que cada temporada
 // parta de su propio HCP inicial y no encadene rondas de años distintos.
-function conTemporadas(base, porAnio) {
+function conTemporadas(base, porAnio, picado) {
   const o = { ...(base || {}) };
   Object.defineProperty(o, "__porAnio", { value: porAnio, enumerable: false });
+  Object.defineProperty(o, "__picado", { value: picado || (porAnio && porAnio.__picado) || null, enumerable: false });
   return o;
+}
+
+// Desde 2026 la tarjeta de la Copa del Picado cuenta para el HCP como una ronda más, y con ese HCP se termina el año.
+// Sólo cuentan tarjetas completas (18 hoyos anotados) de una edición con fecha.
+const PICADO_HCP_DESDE = 2026;
+function picadoQueCuenta(playerId, y, hcpData) {
+  const ed = y >= PICADO_HCP_DESDE && hcpData && hcpData.__picado ? hcpData.__picado[y] : null;
+  const holes = ed && ed.date && ed.scores && ed.scores[playerId] && ed.scores[playerId].holes;
+  if (!Array.isArray(holes) || holes.length !== 18 || holes.some(v => v === null || v === undefined || v === "")) return null;
+  return { date: String(ed.date).slice(0, 10), holes };
+}
+// Centinela "después del Picado" (mismo día, al final) para pedir el HCP que resulta de esa tarjeta
+const despuesDelPicado = (pic) => "__after__" + pic.date + "T23:59:59";
+// Centinela "después de lo último que jugó": el día siguiente a su última ronda, o después del Picado si fue posterior
+function despuesDeLoJugado(playerId, fechaUltima, hcpData) {
+  const d1 = new Date(new Date(fechaUltima).getTime() + 86400000).toISOString().slice(0, 10);
+  const pic = picadoQueCuenta(playerId, anioDeFecha(fechaUltima), hcpData);
+  if (!pic) return d1;
+  const d2 = pic.date + "T23:59:59";
+  return d2 > d1 ? d2 : d1;
 }
 
 // Dynamic HCP calculation per Art. 15
@@ -97,6 +118,8 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
     targetDate = tr ? getPlayedDate(tr) : null;
   }
 
+  const picadoCard = picadoQueCuenta(playerId, anioDeFecha(targetDate), hcpData);
+
   // Con temporadas: sólo cuentan las rondas del año de la ronda objetivo, y el HCP inicial de ese año
   if (hcpData && hcpData.__porAnio) {
     const y = anioDeFecha(targetDate);
@@ -112,12 +135,19 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
     .filter(r => r.scores?.[playerId])
     .sort((a, b) => new Date(getPlayedDate(a)) - new Date(getPlayedDate(b)));
 
+  // Secuencia personal: sus rondas y, si cuenta, su tarjeta de la Copa del Picado, en orden de juego
+  const secuencia = playerRounds.map(r => ({ fecha: getPlayedDate(r), golpes: r.scores[playerId] }));
+  if (picadoCard) {
+    secuencia.push({ fecha: picadoCard.date, golpes: picadoCard.holes.map(v => Number(v) || 0) });
+    secuencia.sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
+  }
+
   // Collect grossPts from rounds played BEFORE the target date (player-chronological)
   const playedHcps = [];
-  for (const r of playerRounds) {
-    if (targetDate && new Date(getPlayedDate(r)) >= new Date(targetDate)) break;
+  for (const x of secuencia) {
+    if (targetDate && new Date(x.fecha) >= new Date(targetDate)) break;
     let grossPts = 0;
-    r.scores[playerId].forEach((s, hi) => {
+    x.golpes.forEach((s, hi) => {
       grossPts += stablefordGross(s, COURSE.pars[hi]);
     });
     playedHcps.push(36 - grossPts);
@@ -589,6 +619,9 @@ function computeRankingsFromRounds(players, yearRounds, yearNum, hcpData, mejore
       hcpHistory.push({ roundName: label, hcp: hcpAfter, roundDate: _pDate });
       tarjetas++;
     });
+    // La Copa del Picado es un paso más del HCP: el último, salvo que juegue una ronda después
+    const pic = yearNum >= 2026 ? picadoQueCuenta(p.id, yearNum, hcpData) : null;
+    if (pic) hcpHistory.push({ roundName: "Copa del Picado", hcp: calcDynamicHcp(p.id, despuesDelPicado(pic), yearRounds, players, hcpData), roundDate: pic.date, picado: true });
 
     const { total: totalNet7, best7: best7Net } = rankingScore(netVals, mejores);
     const { total: totalGross7, best7: best7Gross } = rankingScore(grossVals, mejores);
@@ -983,8 +1016,9 @@ export default function App() {
   const hcpPorAnio = useMemo(() => {
     const m = { 2026: hcp2026 };
     Object.entries(temporadas || {}).forEach(([y, t]) => { if (Number(y) >= 2027 && t?.hcp) m[Number(y)] = t.hcp; });
+    Object.defineProperty(m, "__picado", { value: picado || null, enumerable: false }); // para que el HCP cuente la Copa del Picado
     return m;
-  }, [hcp2026, temporadas]);
+  }, [hcp2026, temporadas, picado]);
   const hcpYear = useMemo(
     () => conTemporadas(year >= 2027 ? (hcpPorAnio[year] || {}) : hcp2026, hcpPorAnio),
     [year, hcpPorAnio, hcp2026]
@@ -2243,7 +2277,7 @@ function AvisoPicado({ ed, year, nav }) {
   const hoy = new Date(h.getFullYear(), h.getMonth(), h.getDate(), 12);
   const dias = Math.round((fechaLocal(ed.date) - hoy) / 86400000);
   const fin = ed.status === "finalizada";
-  if (dias > 45 || dias < -45) return null;
+  if (dias > 7 || dias < -2) return null; // el resto del año se entra por "Más"
   const fecha = fechaLocal(ed.date).toLocaleDateString("es-CL", { day: "numeric", month: "short" });
   const texto = fin ? "ver resultados"
     : dias > 1 ? `${fecha} · en ${dias} días`
@@ -4239,6 +4273,15 @@ function PlayerDetail({pid, rankings, rounds, allRounds, nav, year, hcp2026, pla
       history.push({ roundName: r.name, hcp, date: r.date, year: roundYear(r) });
     });
     if (anioActual === null) history.push(anclaDe(anios.at(-1)));
+    // La Copa del Picado (desde 2026) es un paso más del HCP del año, en su fecha
+    Object.keys((hcp2026 && hcp2026.__picado) || {}).map(Number).sort().forEach(y => {
+      const pic = picadoQueCuenta(pid, y, hcp2026);
+      if (!pic) return;
+      if (!history.some(h => h.isInicial && h.year === y)) history.push(anclaDe(y));
+      let i = history.length;
+      while (i > 0 && (history[i - 1].year > y || (history[i - 1].year === y && !history[i - 1].isInicial && String(history[i - 1].date) > pic.date))) i--;
+      history.splice(i, 0, { roundName: "Copa del Picado", hcp: calcDynamicHcp(pid, despuesDelPicado(pic), rounds2026plus, players, hcp2026), date: pic.date, year: y, picado: true });
+    });
     return history;
   }, [allSorted, pid, p, hcp2026, players]);
 
@@ -6009,9 +6052,12 @@ function Stats({ allRounds, players, rankings, year, hcp2026, availableYears }) 
         const lastIdx = rounds2026.findIndex(r => r.id === played2026[played2026.length-1].id);
         const _lastR = rounds2026[lastIdx];
           const _lpDate = _lastR.scores_log?.[pid]?.playedAt || _lastR.date;
-          const _lafterDate = new Date(new Date(_lpDate).getTime()+86400000).toISOString().slice(0,10);
+          const _lafterDate = despuesDeLoJugado(pid, _lpDate, hcp2026);
           return calcDynamicHcp(pid, "__after__"+_lafterDate, rounds2026, players, hcp2026);
       }
+      // Sin rondas pero con tarjeta en la Copa del Picado: esa tarjeta ya mueve su HCP
+      const soloPicado = Object.keys((hcp2026 && hcp2026.__picado) || {}).map(Number).sort((a, b) => b - a).map(y => picadoQueCuenta(pid, y, hcp2026)).find(Boolean);
+      if (soloPicado) return calcDynamicHcp(pid, despuesDelPicado(soloPicado), rounds2026, players, hcp2026);
       // No 2026 rounds — use HCP inicial 2026 if set
       if (hcp2026[pid]?.inicial != null) return hcp2026[pid].inicial;
       // Fall back to last 2025 gross-based HCP
@@ -7736,6 +7782,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
           {rows.length > 0 && (
             <div style={{ fontSize: 11, color: "#4b5563", marginTop: 10, lineHeight: 1.5 }}>
               Toca un jugador para ver su tarjeta. Empates: se desempata por los últimos 9, 6, 3 y último hoyo{tabla === "net" ? "; si persiste, T = empate" : ""}.
+              {year >= PICADO_HCP_DESDE ? " Esta tarjeta cuenta para el HCP como una ronda más: con ese HCP se termina el año." : ""}
               {rows.some(r => r.levanto > 0) && " * levantó en algún hoyo (0 pts)."}
               {tabla === "net" && top3.length > 0 && ` Top ${PICADO_TOP_EXCLUIDOS} del campeonato ${year}: juegan pero no tienen posición.`}
             </div>
