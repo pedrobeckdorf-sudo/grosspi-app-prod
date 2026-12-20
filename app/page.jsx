@@ -47,6 +47,14 @@ function rondasAnio(y) {
   const r = temporadaDe(y)?.rondas;
   return Array.isArray(r) && r.filter(Boolean).length ? r.filter(Boolean) : ROUND_NAMES;
 }
+// Abierto de Verano: temporada amistosa de prueba (temporadas/{año}.verano = true)
+const VERANO_NOMBRE = "Abierto de Verano Grosspi";
+const VERANO_RONDAS = ["Verano 1", "Verano 2", "Verano 3", "Verano 4", "Verano 5", "Verano 6"];
+const VERANO_MEJORES = 3;
+function esVerano(y) { return !!temporadaDe(y)?.verano; }
+function nombreCampeonato(y) { return esVerano(y) ? (temporadaDe(y).nombre || VERANO_NOMBRE) : `Campeonato Grosspi ${y}`; }
+function etiquetaCopa(fecha) { return esVerano(anioDeFecha(fecha)) ? "Abierto de Verano" : "Copa Grosspi"; }
+const esFechaVerano = (rn) => /^verano/i.test(String(rn || ""));
 function anioDeFecha(d) { const n = Number(String(d || "").slice(0, 4)); return n > 1900 ? n : null; }
 
 // Objeto HCP del año elegido con el HCP de TODAS las temporadas colgado (no enumerable, así
@@ -79,6 +87,43 @@ function despuesDeLoJugado(playerId, fechaUltima, hcpData) {
   return d2 > d1 ? d2 : d1;
 }
 
+// ---- HCP 2027 (Art. 18 del reglamento 2027) ----
+// h0: HCP inicial. hs: HCP de cada tarjeta anterior (36 − puntos gross), en orden de juego.
+// feds: HCP de Federación ingresado para cada una de esas tarjetas (o null). fedObjetivo: el de la tarjeta que se va a jugar.
+// Devuelve el HCP con que se juega la fecha siguiente a esas tarjetas.
+const HCP_2027_DESDE = 2027;
+// Si un jugador jugó con el HCP de Federación (menor), el tope de +1 de la fecha siguiente se mide desde ese HCP
+// ("el modelo se ajustará automáticamente en esa fecha"). Con false se mediría desde el HCP calculado por la app.
+const TOPE_SOBRE_HCP_JUGADO = true;
+function hcp2027(h0, hs, feds, fedObjetivo) {
+  const modelo = (k) => { // con k tarjetas ya jugadas
+    if (k <= 1) return h0;                                   // fechas 1 y 2: HCP inicial
+    const h = hs.slice(0, k);
+    const pozo = k === 2 ? [h0, h0, h[0], h[1]]              // fecha 3: 2 mejores de (inicial, inicial, T1, T2)
+      : k === 3 ? [h0, h0, h[0], h[1], h[2]]                 // fecha 4: 2 mejores de (inicial, inicial, T1, T2, T3)
+      : k === 4 ? [h0, h[0], h[1], h[2], h[3]]               // fecha 5: 2 mejores de (inicial, T1..T4)
+      : h.slice(-5);                                         // fecha 6 en adelante: 2 mejores de las últimas 5
+    const s = [...pozo].sort((a, b) => a - b);
+    return Math.round((s[0] + s[1]) / 2);
+  };
+  let anterior = null;
+  for (let k = 0; k <= hs.length; k++) {
+    let v = modelo(k);
+    if (anterior != null && v > anterior + 1) v = anterior + 1; // tope: +1 sobre la fecha anterior
+    const calculado = v;
+    const fed = k < hs.length ? (feds ? feds[k] : null) : fedObjetivo;
+    if (fed != null && fed < v) v = fed;                         // se juega con el menor entre la app y la Federación
+    if (k === hs.length) return v;
+    anterior = TOPE_SOBRE_HCP_JUGADO ? v : calculado;
+  }
+  return h0;
+}
+
+// HCP de Federación anotado antes de jugar: número entero (o nada). Se guarda en scores_log[pid].hcpFed
+const numFed = (v) => { if (v === "" || v == null || isNaN(Number(v))) return null; const n = Math.round(Number(v)); return n >= 0 && n <= 54 ? n : null; };
+const conFed = (hcp, fed) => { const n = numFed(fed); return hcp != null && n != null && n < hcp ? n : hcp; };
+function fedLimpio(sel, valores) { const o = {}; (sel || []).forEach(pid => { const n = numFed(valores && valores[pid]); if (n != null) o[pid] = n; }); return o; }
+
 // Dynamic HCP calculation per Art. 15
 // HCP from gross points: 36 - grossPts
 // T1: Inicial, T2: avg(Inicial, T1) cap +2, T3: avg(Inicial,T1,T2)
@@ -104,18 +149,22 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
   // Get the effective played date for a round for a specific player
   // Uses scores_log[playerId].playedAt if available, falls back to round.date
   const getPlayedDate = (r) => r.scores_log?.[playerId]?.playedAt || r.date;
+  // HCP de Federación que se ingresó para la tarjeta de este jugador en esa ronda (desde 2027)
+  const fedDe = (r) => { const v = r && r.scores_log?.[playerId]?.hcpFed; return v === "" || v == null || isNaN(Number(v)) ? null : Number(v); };
 
   // Find the target round's effective date for this player
-  let targetDate;
+  let targetDate, targetFed = null;
   if (typeof targetRoundId === "number") {
     const tr = allRounds[targetRoundId];
     targetDate = tr ? getPlayedDate(tr) : null;
+    targetFed = fedDe(tr);
   } else if (targetRoundId && targetRoundId.startsWith("__after__")) {
     // Synthetic sentinel: date is encoded after the prefix
     targetDate = targetRoundId.replace("__after__", "");
   } else {
     const tr = allRounds.find(r => r.id === targetRoundId);
     targetDate = tr ? getPlayedDate(tr) : null;
+    targetFed = fedDe(tr);
   }
 
   const picadoCard = picadoQueCuenta(playerId, anioDeFecha(targetDate), hcpData);
@@ -136,14 +185,14 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
     .sort((a, b) => new Date(getPlayedDate(a)) - new Date(getPlayedDate(b)));
 
   // Secuencia personal: sus rondas y, si cuenta, su tarjeta de la Copa del Picado, en orden de juego
-  const secuencia = playerRounds.map(r => ({ fecha: getPlayedDate(r), golpes: r.scores[playerId] }));
+  const secuencia = playerRounds.map(r => ({ fecha: getPlayedDate(r), golpes: r.scores[playerId], fed: fedDe(r) }));
   if (picadoCard) {
     secuencia.push({ fecha: picadoCard.date, golpes: picadoCard.holes.map(v => Number(v) || 0) });
     secuencia.sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
   }
 
   // Collect grossPts from rounds played BEFORE the target date (player-chronological)
-  const playedHcps = [];
+  const playedHcps = [], playedFeds = [];
   for (const x of secuencia) {
     if (targetDate && new Date(x.fecha) >= new Date(targetDate)) break;
     let grossPts = 0;
@@ -151,7 +200,11 @@ function _calcDynamicHcp(playerId, targetRoundId, allRounds, players, hcpData) {
       grossPts += stablefordGross(s, COURSE.pars[hi]);
     });
     playedHcps.push(36 - grossPts);
+    playedFeds.push(x.fed ?? null);
   }
+
+  // Desde 2027 rige el cálculo del Art. 18 del reglamento 2027
+  if (anioDeFecha(targetDate) >= HCP_2027_DESDE) return hcp2027(h0, playedHcps, playedFeds, targetFed);
 
   const n = playedHcps.length;
   if (n === 0) return h0;
@@ -863,7 +916,7 @@ export default function App() {
     if (Object.keys(updates).length) await fbMultiSet(updates);
   }, []);
   const saveTemporada = useCallback(async (y, data) => {
-    setTemporadas(prev => { const next = { ...prev, [y]: data }; TEMPORADAS_CACHE = next; return next; });
+    setTemporadas(prev => { const next = { ...prev }; if (data == null) delete next[y]; else next[y] = data; TEMPORADAS_CACHE = next; return next; });
     await fbUpdateStrict({ [`${DB.temporadas}/${y}`]: data });
   }, []);
   const saveHcp2026 = useCallback(async (h) => { setHcp2026(h); await fbSet(DB.hcp2026, h); }, []);
@@ -1092,6 +1145,7 @@ export default function App() {
     const hoy = new Date().toISOString().slice(0, 10);
     const anioActual = new Date().getFullYear();
     return availableYears.filter(y => {
+      if (temporadas[y]?.verano) return false; // el Abierto de Verano es amistoso: no va al palmarés
       const fin = temporadas[y]?.fin || (y === 2026 ? "2026-12-07" : `${y}-12-31`);
       return y < anioActual || hoy > fin;
     }).sort((a, b) => b - a).map(y => {
@@ -1167,7 +1221,7 @@ export default function App() {
         {!sinAnio && (
           <select value={year} onChange={e=>setYear(Number(e.target.value))} aria-label="Temporada"
             style={{backgroundColor:"#2d4a2d",color:"#fff",border:"1px solid #4a7a4a",borderRadius:22,padding:"8px 12px",fontSize:17,fontWeight:700,minHeight:44}}>
-            {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
+            {availableYears.map(y => <option key={y} value={y}>{temporadas?.[y]?.verano ? `Verano ${y}` : y}</option>)}
           </select>
         )}
       </div>
@@ -1199,7 +1253,7 @@ export default function App() {
         <div style={S.yearSelector} className="solo-escritorio-flex">
           {availableYears.map(y => (
             <button key={y} style={{...S.yearBtn, ...(year===y?S.yearBtnActive:{})}} onClick={() => setYear(y)}>
-              {y}
+              {temporadas?.[y]?.verano ? `Verano ${y}` : y}
             </button>
           ))}
         </div>
@@ -2046,7 +2100,7 @@ function RankingView({ rankings, nav, year, hcpData, movimiento, rounds }) {
   return (
     <div style={S.view}>
       <div style={S.hdr}>
-        <h1 style={S.title}>Ranking {year}</h1>
+        <h1 style={S.title}>{esVerano(year) ? "Ranking del Abierto" : `Ranking ${year}`}</h1>
         <p style={S.sub}>{sel ? "Resultado de una sola fecha. Para volver, elige “Ranking general del año”." : `Suma de las mejores ${mejoresAnio(year)} tarjetas. Toca un jugador para ver sus rondas.`}</p>
       </div>
       <div style={{ display: "flex", gap: 8, marginBottom: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -2128,7 +2182,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, margin: "0 -16px 10px", padding: "8px 16px", backgroundColor: "#e8f0e7", borderBottom: "1px solid #d2dfd2" }}>
         <div style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 10px" }}>
           <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f", lineHeight: 1.2 }}>{nombre}</div>
-          <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>Mi temporada {year}{cerrada ? " · cerrada" : ""}</div>
+          <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>{esVerano(year) ? "Mi Abierto de Verano" : `Mi temporada ${year}`}{cerrada ? (esVerano(year) ? " · terminado" : " · cerrada") : ""}</div>
         </div>
         <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
       </div>
@@ -2252,6 +2306,7 @@ const FIJA_2 = { position: "sticky", left: 36, zIndex: 2, boxShadow: "6px 0 6px 
 function rondaCorta(m) {
   const t = String(m || "");
   if (/^adic/i.test(t)) return "A" + (t.match(/\d+/)?.[0] || "");
+  if (esFechaVerano(t)) return "V" + (t.match(/\d+/)?.[0] || "");
   return t.split(" - ")[0];
 }
 // Orden de presentación de las rondas: T1…T10 (o Mar…Dic en 2025) y las adicionales al final.
@@ -2265,6 +2320,8 @@ function ordenRonda(label) {
   if (mi >= 0) return mi + 1;
   const ad = t.match(/^adic(?:ional)?\s*(\d+)/i);
   if (ad) return 100 + Number(ad[1]);
+  const ve = t.match(/^v(?:erano)?\s*(\d+)/i);
+  if (ve) return Number(ve[1]);
   return 50;
 }
 const ordenarRondas = (arr) => [...arr].sort((a, b) => ordenRonda(a) - ordenRonda(b));
@@ -2414,7 +2471,7 @@ function unirseVivo(v, yo, pedir, guardarVivo, nombre) {
     miasN[pid] = nuevas.includes(pid) ? nVivo(v, pid) + 1 : ((eraLocal && local.miasN && local.miasN[pid]) || nVivo(v, pid) || 1);
     grid[pid] = eraLocal && local.grid && local.grid[pid] ? local.grid[pid] : filaVivo(v.grid && v.grid[pid]);
   });
-  lsSet(VIVO_BORRADOR_KEY, { ...(mismo ? local : {}), id: v.id, date: v.date, sel: v.playerIds, baseRound: v.roundName || "", playerRound: v.playerRound || {},
+  lsSet(VIVO_BORRADOR_KEY, { ...(mismo ? local : {}), id: v.id, date: v.date, sel: v.playerIds, baseRound: v.roundName || "", playerRound: v.playerRound || {}, hcpFed: v.hcpFed || (mismo && local.hcpFed) || {},
     anotador: v.anotador || yo, soy: yo, base: mismo ? local.base !== false : true, mias, miasN, grid });
   if (nuevas.length) {
     const campos = { updatedAt: new Date().toISOString() };
@@ -2535,7 +2592,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
-            <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>Copa Grosspi</button>
+            <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>{etiquetaCopa(form.date)}</button>
             <button aria-pressed={!!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: true }))}>Amistoso</button>
           </div>
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>{form.amistoso ? "No cuenta para la copa: es sólo para avisar que van a jugar." : `Todo el grupo juega por la copa. La tarjeta vale con al menos ${MIN_GRUPO_VALIDO} jugadores; los demás se pueden sumar después.`}</div>
@@ -2567,7 +2624,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}
-                <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#5b4a1c", backgroundColor: "#f4eedd", border: "1px solid #e0d3ae" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : "Copa Grosspi"}</span></div>
+                <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#5b4a1c", backgroundColor: "#f4eedd", border: "1px solid #e0d3ae" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : etiquetaCopa(s.date)}</span></div>
               {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
             </div>
             <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
@@ -2582,7 +2639,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué van a jugar?</div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
                   <button aria-pressed={!amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(!amist ? chipOn : {}) }}
-                    onClick={() => { if (amist) ejecutar(() => guardarSalida(`${s.id}/amistoso`, null)); }}>Copa Grosspi</button>
+                    onClick={() => { if (amist) ejecutar(() => guardarSalida(`${s.id}/amistoso`, null)); }}>{etiquetaCopa(s.date)}</button>
                   <button aria-pressed={amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(amist ? chipOn : {}) }}
                     onClick={() => { if (!amist) ejecutar(() => guardarSalida(`${s.id}/amistoso`, true)); }}>Amistoso</button>
                 </div>
@@ -2624,7 +2681,7 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
   const porConfirmar = yo ? todas.filter(v => v.estado === "enviada" && v.playerIds.includes(yo) && !(v.confirm && v.confirm[yo]) && !(v.objeta && v.objeta[yo])) : [];
   if (!jugando.length && !porConfirmar.length) return null;
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
-  const res = (v, pid) => { const f = filaVivo(v.grid && v.grid[pid]); const r = picadoResult(f, hcpDe ? hcpDe(pid, v.date) ?? 0 : 0); return { f, r, jugados: 18 - r.vacios }; };
+  const res = (v, pid) => { const f = filaVivo(v.grid && v.grid[pid]); const r = picadoResult(f, hcpDe ? conFed(hcpDe(pid, v.date), v.hcpFed && v.hcpFed[pid]) ?? 0 : 0); return { f, r, jugados: 18 - r.vacios }; };
   const marcar = async (v, campo, hoyos) => {
     setAviso(null);
     try { await guardarVivo(v.id, { [`${campo}/${yo}`]: campo === "objeta" ? { at: new Date().toISOString(), hoyos: hoyos || [] } : new Date().toISOString() }); setObjetando(null); }
@@ -2739,7 +2796,11 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   const yr = anioDeFecha(fechaTarjeta) || new Date().getFullYear();
   const roundsAnio = useMemo(() => (allRounds || []).filter(r => roundYear(r) === yr), [allRounds, yr]);
   const nombresAnio = rondasAnio(yr);
-  const hcpDe = useCallback((pid) => (hcpData ? calcDynamicHcp(pid, "__after__" + fechaTarjeta, allRounds, players, hcpData) : null), [hcpData, fechaTarjeta, allRounds, players]);
+  const hcpApp = useCallback((pid) => (hcpData ? calcDynamicHcp(pid, "__after__" + fechaTarjeta, allRounds, players, hcpData) : null), [hcpData, fechaTarjeta, allRounds, players]);
+  const fedTarjeta = b && b.hcpFed;
+  const hcpDe = useCallback((pid) => conFed(hcpApp(pid), fedTarjeta && fedTarjeta[pid]), [hcpApp, fedTarjeta]);
+  const pideFed = yr >= HCP_2027_DESDE;
+  const [fedIni, setFedIni] = useState({});
   const sug = useMemo(() => sugerirRondas({ date: hoy, selected: sel, roundsAnio, nombres: nombresAnio }), [hoy, sel, roundsAnio, nombresAnio]);
   const [rondaManual, setRondaManual] = useState("");
   const baseRound = (sug && sug.base) || rondaManual;
@@ -2756,7 +2817,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
       // Los datos fijos de la tarjeta se suben hasta que una subida resulte; después sólo van los golpes,
       // para no pisar a quien haya tomado la tarjeta desde otro teléfono
       const campos = cur.base ? { updatedAt: new Date().toISOString() }
-        : { id: cur.id, date: cur.date, roundName: cur.baseRound, playerIds: cur.sel, playerRound: cur.playerRound || null, anotador: cur.anotador || "", estado: "jugando", updatedAt: new Date().toISOString(),
+        : { id: cur.id, date: cur.date, roundName: cur.baseRound, playerIds: cur.sel, playerRound: cur.playerRound || null, hcpFed: cur.hcpFed && Object.keys(cur.hcpFed).length ? cur.hcpFed : null, anotador: cur.anotador || "", estado: "jugando", updatedAt: new Date().toISOString(),
             ...(cur.quien0 ? { quien: cur.quien0, quienN: cur.quienN0 } : {}) };
       // Sólo las filas que anota este teléfono: las demás las sube quien las lleva
       const misFilas = cur.mias || cur.sel, soyYo = cur.soy || cur.anotador || "";
@@ -2807,7 +2868,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
     if (!sel.length || !baseRound) return;
     const soyYo = yo || sel[0];
     if (!filasInicio.length) return;
-    const nuevo = { id: "vivo" + Date.now(), date: hoy, sel, baseRound, playerRound: (sug && sug.excepciones) || {}, anotador: soyYo, soy: soyYo,
+    const nuevo = { id: "vivo" + Date.now(), date: hoy, sel, baseRound, playerRound: (sug && sug.excepciones) || {}, hcpFed: pideFed ? fedLimpio(sel, fedIni) : {}, anotador: soyYo, soy: soyYo,
       mias: filasInicio, miasN: Object.fromEntries(filasInicio.map(pid => [pid, 1])),
       quien0: Object.fromEntries(sel.map(pid => [pid, filasInicio.includes(pid) ? soyYo : "-"])), quienN0: Object.fromEntries(sel.map(pid => [pid, 1])),
       grid: Object.fromEntries(sel.map(pid => [pid, Array(18).fill(null)])) };
@@ -2889,6 +2950,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
         entradas.push({
           id, roundName: rn, date: b.date, playerIds: pids, playerNames: nombres.join(", "), playerId: pids[0], playerName: nombres.join(", "),
           scores: Object.fromEntries(pids.map(pid => [pid, filaDe(pid).map(v => Number(v) || 0)])),
+          ...(Object.keys(fedLimpio(pids, b.hcpFed)).length ? { hcpFed: fedLimpio(pids, b.hcpFed) } : {}),
           ...(Object.keys(incompleta).length ? { incompleta } : {}),
           ...(fotoDB ? { photo: fotoDB } : {}), vivo: true, vivoId: b.id, anotador: b.anotador || "",
           submittedAt: ahora, status: "pending",
@@ -2969,7 +3031,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
                 <b>{sug.base}</b> · {fechaLarga(hoy)}
                 {(sug.notas || []).map(n => (
                   <div key={n.pid} style={{ fontSize: 15.5, color: "#374151", marginTop: 4 }}>
-                    {n.tipo === "movido" ? `${nameOf(n.pid)} ya jugó la ${sug.base}: va como ${n.a}.` : n.tipo === "adicMes" ? `${nameOf(n.pid)} ya jugó la ${sug.base} y su adicional de este mes: el administrador decide.` : `${nameOf(n.pid)} ya jugó la ${sug.base} y no le quedan adicionales: el administrador decide.`}
+                    {n.tipo === "verano" ? `${nameOf(n.pid)} va en su ${n.a}.` : n.tipo === "veranoLleno" ? `${nameOf(n.pid)} ya jugó las ${VERANO_RONDAS.length} fechas del Abierto: el administrador decide.` : n.tipo === "movido" ? `${nameOf(n.pid)} ya jugó la ${sug.base}: va como ${n.a}.` : n.tipo === "adicMes" ? `${nameOf(n.pid)} ya jugó la ${sug.base} y su adicional de este mes: el administrador decide.` : `${nameOf(n.pid)} ya jugó la ${sug.base} y no le quedan adicionales: el administrador decide.`}
                   </div>
                 ))}
               </div>
@@ -3002,6 +3064,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
               </div>
             </div>
           )}
+          {pideFed && sel.length > 0 && <PreguntaHcpFed sel={sel} nameOf={(pid) => nombreBreve(nameOf(pid), todos)} hcpApp={hcpApp} valores={fedIni} setValor={(pid, v) => setFedIni(h => ({ ...h, [pid]: v }))} />}
           {sel.length > 0 && sel.length < MIN_GRUPO_VALIDO && (
             <div style={{ backgroundColor: "#fbf7ea", border: "1px solid #d9c48f", borderRadius: 10, padding: "10px 14px", marginBottom: 12, color: "#1f2937", fontSize: 15.5 }}>
               <b>Van {sel.length === 1 ? "1 jugador" : `${sel.length} jugadores`}.</b> El reglamento pide al menos {MIN_GRUPO_VALIDO} jugadores Grosspi presentes para que la tarjeta valga. Puedes seguir igual; lo revisa el administrador.
@@ -3024,7 +3087,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
           </div>
           <div style={S.card}>
             <TecladoTarjeta key={mias.join("+")} sel={mias} grid={b.grid} onSet={setCelda} nameOf={nameOf} etiqueta={(pid) => (roundOf(pid) !== b.baseRound ? chipRonda(roundOf(pid)) : null)}
-              resumen={<ResumenTarjeta sel={b.sel} grid={gridVista} nameOf={nameOf} hcpDe={hcpDe} />}
+              resumen={<ResumenTarjeta sel={b.sel} grid={gridVista} nameOf={nameOf} hcpDe={hcpDe} hcpApp={hcpApp} />}
               onListo={() => { if (conJuego.length) { setPaso("cierre"); window.scrollTo(0, 0); } }}
               listoLabel={completas ? "Terminar la ronda →" : !conJuego.length ? "Anota el primer hoyo" : variosAnotan && !faltanMias ? `Terminar (al grupo le faltan ${faltanHoyos})` : `Terminar (faltan ${faltanHoyos})`} listoActivo={completas} ordenInicial="hoyo" />
           </div>
@@ -3162,7 +3225,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
   return (
     <div style={S.view}>
       <div style={{...S.hdr, display:"flex", justifyContent:"space-between", alignItems:"flex-end", gap:"10px 16px", flexWrap:"wrap"}}>
-        <div><h1 style={S.title}>Campeonato Grosspi {year}</h1><p style={{...S.sub, marginBottom:0}}>Stableford Neto · Mejores {mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa</p></div>
+        <div><h1 style={S.title}>{nombreCampeonato(year)}</h1><p style={{...S.sub, marginBottom:0}}>{esVerano(year) ? `Amistoso de verano · no cuenta para la Copa ${year} · Mejores ${mejoresAnio(year)} tarjetas de ${rondasAnio(year).length}` : `Stableford Neto · Mejores ${mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa`}</p></div>
         <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
       </div>
       <Novedades rounds={rounds} rankings={rankings} movimiento={movimiento} nav={nav} />
@@ -3182,7 +3245,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       {rounds.length === 0 && year >= 2026 && (
         <div style={{...S.card,textAlign:"center",padding:40}}>
           <div style={{fontSize:48,marginBottom:12}}>⛳</div>
-          <h2 style={{color:"#1a472a",margin:"0 0 8px"}}>Campeonato {year} aún sin rondas</h2>
+          <h2 style={{color:"#1a472a",margin:"0 0 8px"}}>{esVerano(year) ? "El Abierto de Verano aún no tiene tarjetas" : `Campeonato ${year} aún sin rondas`}</h2>
           <p style={{color:"#4b5563",fontSize:14,marginBottom:16}}>Sube la foto de una tarjeta o ingresa los golpes para empezar.</p>
           <div style={{display:"flex",gap:8,justifyContent:"center",flexWrap:"wrap"}}>
             {isAdmin && <button style={{...S.btn,...S.btnP}} onClick={()=>nav("manual")}>📝 Cargar Ronda</button>}
@@ -3193,7 +3256,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       {/* Ranking compacto (celular) */}
       <div style={{...S.card,padding:"10px 12px"}} className="solo-movil">
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-          <h2 style={{...S.cardTitle,margin:0}}>Ranking {year}</h2>
+          <h2 style={{...S.cardTitle,margin:0}}>{esVerano(year) ? "Ranking del Abierto" : `Ranking ${year}`}</h2>
           <button style={S.link} onClick={()=>nav("ranking")}>Ver todos →</button>
         </div>
         <RankingCompacto rankings={rankings} nav={nav} year={year} limite={10} hcpData={hcp2026} movimiento={movimiento} />
@@ -3203,7 +3266,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       <div style={S.card} className="solo-escritorio">
         <div style={S.cardHdr}>
           <div>
-            <h2 style={{...S.cardTitle,margin:0}}>Ranking Campeonato {year}</h2>
+            <h2 style={{...S.cardTitle,margin:0}}>{esVerano(year) ? "Ranking del Abierto de Verano" : `Ranking Campeonato ${year}`}</h2>
             <div style={{fontSize:11,color:"#4b5563",marginTop:3}}>
               {rankings.some(p=>p.tarjetas>=mejoresAnio(year))
                 ? `Suma de mejores ${mejoresAnio(year)} tarjetas · jugadores con menos de ${mejoresAnio(year)} suman todas`
@@ -3698,7 +3761,7 @@ function RoundDetail({rid, rounds, players, nav, year, hcp2026, allYearRounds, i
                   <td style={{...S.td,textAlign:"left",fontWeight:600,color:isExpanded?"#1a472a":"inherit",whiteSpace:"normal"}}>
                     <span style={{marginRight:6,fontSize:10}}>{isExpanded?"▼":"▶"}</span>{e.player.name}
                   </td>
-                  <td style={S.td}>{e.hcp ?? e.player.handicap}</td>
+                  <td style={S.td}>{e.hcp ?? e.player.handicap}{numFed(round.scores_log?.[e.player.id]?.hcpFed) != null && numFed(round.scores_log?.[e.player.id]?.hcpFed) === e.hcp ? <span title="HCP de Federación" style={{ fontSize: 11, fontWeight: 700, color: "#8a6508", marginLeft: 3 }}>Fed</span> : null}</td>
                   <td style={S.td} className={isAdmin ? "col-sec" : undefined}>{e.totalStrokes}</td>
                   <td style={{...S.td,fontWeight:800,color:"#1f2933",fontSize:19}}>{e.netPts}</td>
                   <td style={S.td} className="col-sec">{e.grossPts}</td>
@@ -4760,7 +4823,7 @@ function AvisoTemporadaCerrada() {
   if (hoy <= fin) return null;
   return (
     <div role="note" style={{backgroundColor:"#fffbeb",border:"1px solid #d9c48f",borderLeft:"5px solid #a66a1f",borderRadius:10,padding:"12px 14px",marginBottom:16,fontSize:16,color:"#7c2d12",lineHeight:1.4}}>
-      <b>La temporada {y} cerró el {fechaLocal(fin).toLocaleDateString("es-CL",{day:"numeric",month:"long"})}.</b> Envía una tarjeta solo si se jugó hasta ese día.
+      <b>{esVerano(y) ? "El Abierto de Verano" : `La temporada ${y}`} cerró el {fechaLocal(fin).toLocaleDateString("es-CL",{day:"numeric",month:"long"})}.</b> Envía una tarjeta solo si se jugó hasta ese día.
     </div>
   );
 }
@@ -4777,6 +4840,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, 
   const [photo, setPhoto] = useState(null);
   const [sent, setSent] = useState(null);
   const [sending, setSending] = useState(false);
+  const [hcpFed, setHcpFed] = useState({});
   const [sug, setSug] = useState(null);
   const [conScores, setConScores] = useState(false);
   const [grid, setGrid] = useState({});
@@ -4814,7 +4878,7 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, 
   );
 
   const freeAdicionalFor = useCallback(
-    (pid) => nombresAnio.filter(rn => /^adicional/i.test(rn) && !playersOfRound(rn).includes(pid)),
+    (pid) => nombresAnio.filter(rn => /^(adicional|verano)/i.test(rn) && !playersOfRound(rn).includes(pid)).slice(0, nombresAnio.every(esFechaVerano) ? 1 : 99),
     [playersOfRound, nombresAnio]
   );
 
@@ -4850,8 +4914,10 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, 
           const row = grid[pid];
           if (row && row.length === 18 && row.every(v => v !== null && v !== undefined)) scores[pid] = row.map(v => Number(v) || 0);
         });
+        const fedG = (anioDeFecha(date) || 0) >= HCP_2027_DESDE ? fedLimpio(pids, hcpFed) : {};
         await addPendingRequest({
           ...(Object.keys(scores).length ? { scores } : {}),
+          ...(Object.keys(fedG).length ? { hcpFed: fedG } : {}),
           id: "req" + stamp + "-" + (++i),
           roundName: rn,
           date,
@@ -4941,6 +5007,9 @@ function PlayerPhotoUpload({ players, addPendingRequest, yearRounds, allRounds, 
             roundOf={roundOf} playersOfRound={playersOfRound} freeAdicionalFor={freeAdicionalFor}
             dupes={dupes} overwriteOk={{}} setOverwriteOk={null} bloquea={false} nombres={nombresAnio}
           />
+          {(anioDeFecha(date) || 0) >= HCP_2027_DESDE && baseRound && <PreguntaHcpFed sel={selected} nameOf={nameOf}
+            hcpApp={(pid) => (hcpData ? calcDynamicHcp(pid, "__after__" + date, allRounds, players, hcpData) : null)}
+            valores={hcpFed} setValor={(pid, v) => setHcpFed(h => ({ ...h, [pid]: v }))} />}
           <StepNav onBack={()=>setStep(2)} onNext={()=>setStep(4)} nextDisabled={!baseRound} nextLabel="Adjuntar foto →" />
         </>
       )}
@@ -5158,7 +5227,7 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
 }
 
 // Resumen bajo la tarjeta: ida / vuelta / total para comparar con lo anotado, y puntos
-function ResumenTarjeta({ sel, grid, nameOf, hcpDe }) {
+function ResumenTarjeta({ sel, grid, nameOf, hcpDe, hcpApp }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 3, margin: "4px 0 10px" }}>
       {sel.map((pid, i) => {
@@ -5167,7 +5236,7 @@ function ResumenTarjeta({ sel, grid, nameOf, hcpDe }) {
         const r = picadoResult(row, hcp ?? 0);
         return (
           <div key={pid} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12, padding: "4px 8px", borderRadius: 6, backgroundColor: "#fff", border: "1px solid #eef1ec" }}>
-            <span><b>{i + 1}. {nameOf(pid)}</b>{hcp != null ? ` · HCP ${hcp}` : ""}</span>
+            <span><b>{i + 1}. {nameOf(pid)}</b>{hcp != null ? ` · HCP ${hcp}` : ""}{hcp != null && hcpApp && hcpApp(pid) != null && hcp < hcpApp(pid) ? " (Federación)" : ""}</span>
             <span style={{ whiteSpace: "nowrap" }}>{r.ida}/{r.vuelta} = <b>{r.strokes}</b>{hcp != null ? <> · <b style={{ color: "#1f2933" }}>{r.net} pts</b></> : ` · ${r.gross} pts gross`}{r.vacios ? <span style={{ color: "#4b5563" }}> · faltan {r.vacios}</span> : " ✓"}</span>
           </div>
         );
@@ -5186,6 +5255,18 @@ function rondaPorFecha(date, nombres) {
 // Propone la ronda del mes para el grupo; a quien ya la jugó lo pasa al primer Adicional libre,
 // salvo que ya haya usado un adicional ese mes (máx. 1 por mes) o no le queden adicionales.
 function sugerirRondas({ date, selected, roundsAnio, nombres }) {
+  if (nombres.length && nombres.every(esFechaVerano)) {
+    const jugo = (rn, pid) => !!roundsAnio.find(r => r.name === rn)?.scores?.[pid];
+    const sig = {}, cuenta = {};
+    selected.forEach(pid => { sig[pid] = nombres.find(n => !jugo(n, pid)) || ""; if (sig[pid]) cuenta[sig[pid]] = (cuenta[sig[pid]] || 0) + 1; });
+    const baseV = Object.keys(cuenta).sort((a, b) => cuenta[b] - cuenta[a] || nombres.indexOf(a) - nombres.indexOf(b))[0] || nombres[0];
+    const excepciones = {}, notas = [];
+    selected.forEach(pid => {
+      if (!sig[pid]) notas.push({ pid, tipo: "veranoLleno" });
+      else if (sig[pid] !== baseV) { excepciones[pid] = sig[pid]; notas.push({ pid, tipo: "verano", a: sig[pid] }); }
+    });
+    return { base: baseV, excepciones, notas, verano: true };
+  }
   const base = rondaPorFecha(date, nombres);
   if (!base) return null;
   const jugoEn = (rn, pid) => !!roundsAnio.find(r => r.name === rn)?.scores?.[pid];
@@ -5208,14 +5289,52 @@ function AvisoSugerencia({ sug, nameOf, date }) {
   const mes = MESES_ES[Number(String(date).slice(5, 7)) - 1]?.toLowerCase();
   return (
     <div style={{ ...S.card, borderLeft: "4px solid #1a472a", backgroundColor: "#f7fdf9", fontSize: 13, color: "#1a2e1a" }}>
-      <div>Ronda sugerida por la fecha: <b>{sug.base}</b>. Puedes cambiarla abajo.</div>
+      <div>{sug.verano ? <>Fecha del Abierto que les toca: <b>{sug.base}</b>. Puedes cambiarla abajo.</> : <>Ronda sugerida por la fecha: <b>{sug.base}</b>. Puedes cambiarla abajo.</>}</div>
       {sug.notas.map(nt => (
         <div key={nt.pid} style={{ marginTop: 6, color: nt.tipo === "movido" ? "#92400e" : "#991b1b" }}>
+          {nt.tipo === "verano" && <span style={{ color: "#374151" }}><b>{nameOf(nt.pid)}</b> va en su <b>{nt.a}</b>.</span>}
+          {nt.tipo === "veranoLleno" && <><b>{nameOf(nt.pid)}</b> ya jugó las {VERANO_RONDAS.length} fechas del Abierto.</>}
           {nt.tipo === "movido" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]}: va como <b>{nt.a}</b>.</>}
           {nt.tipo === "adicMes" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]} y ya usó un adicional en {mes} (máx. 1 por mes).</>}
           {nt.tipo === "sinAdic" && <><b>{nameOf(nt.pid)}</b> ya jugó la {sug.base.split(" - ")[0]} y no le quedan adicionales.</>}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Pregunta del HCP de Federación antes de jugar (desde 2027). hcpApp(pid) = HCP que calcula la app para esa fecha.
+function PreguntaHcpFed({ sel, nameOf, hcpApp, valores, setValor }) {
+  if (!sel || !sel.length) return null;
+  return (
+    <div style={S.card}>
+      <h2 style={S.cardTitle}>HCP de Federación</h2>
+      <p style={{ fontSize: 15.5, color: "#374151", margin: "0 0 10px", lineHeight: 1.35 }}>
+        Antes de jugar, anota el HCP de Federación de cada uno. <b>Se juega con el menor</b> entre ese y el de la app. Si no lo sabes, déjalo en blanco.
+      </p>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {sel.map(pid => {
+          const app = hcpApp ? hcpApp(pid) : null, fed = numFed(valores && valores[pid]);
+          const juega = conFed(app, fed), usaFed = app != null && fed != null && fed < app;
+          return (
+            <div key={pid} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #e5e7eb", backgroundColor: "#fff" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: "#1f2933", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameOf(pid)}</div>
+                  <div style={{ fontSize: 14.5, color: "#4b5563" }}>App: {app ?? "—"}</div>
+                </div>
+                <input type="number" inputMode="numeric" min="0" max="54" step="1" aria-label={`HCP de Federación de ${nameOf(pid)}`} placeholder="Fed."
+                  value={(valores && valores[pid]) ?? ""} onChange={e => setValor(pid, e.target.value)}
+                  style={{ ...S.input, flex: "0 0 84px", width: 84, minHeight: 46, fontSize: 18, fontWeight: 700, textAlign: "center", padding: "6px 8px" }} />
+              </div>
+              <div style={{ marginTop: 6, paddingTop: 6, borderTop: "1px solid #eef1ec", fontSize: 15.5, color: "#1f2933" }}>
+                Juega con <b style={{ fontSize: 18 }}>{juega ?? "—"}</b>
+                <span style={{ marginLeft: 6, fontSize: 14.5, color: usaFed ? "#8a6508" : "#4b5563", fontWeight: usaFed ? 700 : 400 }}>· {usaFed ? "el de Federación" : "el de la app"}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -5410,7 +5529,7 @@ function StepRondas({
       <div style={S.card}>
         <h2 style={S.cardTitle}>¿Qué ronda jugaron?</h2>
         <p style={{...S.sub,marginTop:0,marginBottom:12,fontSize:12}}>
-          Elige la ronda del grupo. Si alguno va por una fecha adicional, cámbiaselo abajo — el resto no se mueve.
+          {nombres.every(esFechaVerano) ? "Elige la fecha del Abierto que juega el grupo. Si alguno va en otra fecha, cámbiaselo abajo." : "Elige la ronda del grupo. Si alguno va por una fecha adicional, cámbiaselo abajo — el resto no se mueve."}
         </p>
         <select style={{...S.input,maxWidth:320}} value={baseRound} onChange={e=>{ setBaseRound(e.target.value); setPlayerRound({}); }}>
           <option value="">Seleccionar ronda...</option>
@@ -5464,7 +5583,7 @@ function StepRondas({
                           </button>
                         ))}
                         {libres.length === 0 && (
-                          <span style={{fontSize:12,color:"#7f1d1d",fontWeight:600}}>Sin Adicionales libres (máx. 2 al año)</span>
+                          <span style={{fontSize:12,color:"#7f1d1d",fontWeight:600}}>{nombres.every(esFechaVerano) ? "Ya jugó todas las fechas del Abierto" : "Sin Adicionales libres (máx. 2 al año)"}</span>
                         )}
                         {bloquea && setOverwriteOk && (
                           <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:"#7f1d1d",cursor:"pointer"}}>
@@ -5506,6 +5625,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   const [playerRound, setPlayerRound] = useState({});    // excepciones { pid: ronda }
   const [grid, setGrid] = useState({});                  // { pid: string[18] }
   const [overwriteOk, setOverwriteOk] = useState({});
+  const [hcpFed, setHcpFed] = useState({}); // pid -> HCP de Federación anotado antes de jugar (desde 2027)
   const [photo, setPhoto] = useState(null);
   const [saved, setSaved] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -5520,7 +5640,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
 
   const reset = () => {
     setStep(1); setCount(null); setSelected([]); setBaseRound(""); setPlayerRound({});
-    setGrid({}); setOverwriteOk({}); setPhoto(null); setActiveReqId(null); setActiveVivoId(null); setSug(null);
+    setGrid({}); setOverwriteOk({}); setHcpFed({}); setPhoto(null); setActiveReqId(null); setActiveVivoId(null); setSug(null);
   };
 
   const togglePlayer = (pid) => {
@@ -5556,6 +5676,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
     // Si el jugador ingresó los scores, vienen pre-cargados para revisar contra la foto
     setGrid(Object.fromEntries(pids.map(pid => [pid, Array.isArray(req.scores?.[pid]) ? req.scores[pid].map(v => String(v)) : emptyScores()])));
     setOverwriteOk({});
+    setHcpFed(Object.fromEntries(Object.entries(req.hcpFed || {}).map(([k, v]) => [k, String(v)])));
     setPhoto(req.photo);
     setActiveReqId(req.id);
     setActiveVivoId(null);
@@ -5575,6 +5696,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
     setPlayerRound(v.playerRound || {});
     setGrid(Object.fromEntries(v.playerIds.map(pid => [pid, filaVivo(v.grid && v.grid[pid]).map(x => (x === null ? "" : String(x)))])));
     setOverwriteOk({});
+    setHcpFed(Object.fromEntries(Object.entries(v.hcpFed || {}).map(([k, x]) => [k, String(x)])));
     setPhoto(null);
     setActiveReqId(null);
     setActiveVivoId(v.id);
@@ -5615,7 +5737,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   );
 
   const freeAdicionalFor = useCallback(
-    (pid) => nombresAnio.filter(rn => /^adicional/i.test(rn) && !playersOfRound(rn).includes(pid)),
+    (pid) => nombresAnio.filter(rn => /^(adicional|verano)/i.test(rn) && !playersOfRound(rn).includes(pid)).slice(0, nombresAnio.every(esFechaVerano) ? 1 : 99),
     [playersOfRound, nombresAnio]
   );
 
@@ -5645,8 +5767,10 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   // Grilla numérica para el teclado (la del admin guarda strings) y HCP con que se juega esta tarjeta
   const gridNum = useMemo(() => Object.fromEntries(selected.map(pid =>
     [pid, (grid[pid] || emptyScores()).map(v => v === "" || v == null ? null : Number(v))])), [grid, selected]);
-  const hcpDe = useCallback((pid) => hcpData ? calcDynamicHcp(pid, "__after__" + date, allRounds, players, hcpData) : null,
+  const pideFed = (anioDeFecha(date) || 0) >= HCP_2027_DESDE;
+  const hcpApp = useCallback((pid) => hcpData ? calcDynamicHcp(pid, "__after__" + date, allRounds, players, hcpData) : null,
     [hcpData, date, allRounds, players]);
+  const hcpDe = useCallback((pid) => conFed(hcpApp(pid), pideFed ? hcpFed[pid] : null), [hcpApp, pideFed, hcpFed]);
 
   const filledPlayers = selected.filter(pid => (grid[pid] || []).some(v => v !== "" && parseInt(v) > 0));
   const canSave = filledPlayers.length > 0 && blockingDupes.length === 0 && !saving;
@@ -5672,7 +5796,8 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
         const newScores = {}, newLogs = {};
         pids.forEach(pid => {
           newScores[pid] = (grid[pid] || emptyScores()).map(v => parseInt(v) || 0);
-          newLogs[pid] = { playedAt: date, loadedAt, source };
+          const fedPid = yr >= HCP_2027_DESDE ? numFed(hcpFed[pid]) : null;
+          newLogs[pid] = { playedAt: date, loadedAt, source, ...(fedPid != null ? { hcpFed: fedPid } : {}) };
         });
         const existente = updatedRounds.find(r => r.name === rn && roundYear(r) === yr);
         if (existente) {
@@ -5855,6 +5980,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
             roundOf={roundOf} playersOfRound={playersOfRound} freeAdicionalFor={freeAdicionalFor}
             dupes={dupInRound} overwriteOk={overwriteOk} setOverwriteOk={setOverwriteOk} bloquea nombres={nombresAnio}
           />
+          {pideFed && baseRound && <PreguntaHcpFed sel={selected} nameOf={nameOf} hcpApp={hcpApp} valores={hcpFed} setValor={(pid, v) => setHcpFed(h => ({ ...h, [pid]: v }))} />}
           <StepNav onBack={()=>setStep(2)} onNext={()=>setStep(4)}
             nextDisabled={!baseRound || blockingDupes.length > 0}
             nextLabel="Ingresar golpes →"
@@ -5872,7 +5998,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
             <TecladoTarjeta sel={selected} grid={gridNum} nameOf={nameOf}
               onSet={(pid, h, v) => setCell(pid, h, v === null ? "" : String(v))}
               etiqueta={(pid) => chipRonda(roundOf(pid))}
-              resumen={<ResumenTarjeta sel={selected} grid={gridNum} nameOf={nameOf} hcpDe={hcpDe} />}
+              resumen={<ResumenTarjeta sel={selected} grid={gridNum} nameOf={nameOf} hcpDe={hcpDe} hcpApp={hcpApp} />}
               onListo={() => document.getElementById("guardar-tarjeta")?.scrollIntoView({ behavior: "smooth" })}
               listoLabel="Listo ↓" listoActivo={selected.every(pid => (gridNum[pid] || []).every(v => v !== null))} />
           </div>
@@ -6756,8 +6882,101 @@ const REGLAMENTO_BASE_2026 = [
   { titulo: "Cuotas", texto: "**Art. 14:** Cuota anual: **$[monto]**\n\nDestinos: compra de premios, comida anual, regalos/rifas.\n\nTodos pagan sin excepciones, independiente de si participan o asisten a la comida.\n\n**Art. 18:** Fondo extraprogramático: máx $300.000 para actividades con al menos 10 integrantes." },
 ];
 
-function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, hcpPorAnio }) {
-  const anios = Object.keys(temporadas || {}).map(Number).filter(y => y >= 2027).sort((a, b) => b - a);
+// HCP final de una temporada (último HCP Grosspi de cada jugador, con la Copa del Picado si corresponde)
+function hcpFinalAnio(players, rounds, y, hcpPorAnio) {
+  const yr = rounds.filter(r => roundYear(r) === y).sort((a, b) => new Date(a.date) - new Date(b.date));
+  if (!yr.length) return {};
+  const base = hcpPorAnio[y >= 2027 ? y : 2026] || {};
+  const rk = computeRankingsFromRounds(players, yr, y, conTemporadas(base, hcpPorAnio));
+  return Object.fromEntries(rk.filter(r => r.currentHcp != null).map(r => [r.id, r.currentHcp]));
+}
+const BASES_VERANO = (y) => [
+  { titulo: "Qué es", texto: "**Amistoso de verano.** Sirve para jugar en enero y febrero y para probar la app y las reglas nuevas antes de la Copa Grosspi " + y + ".\n\n**No cuenta para la Copa " + y + ".** Antes de marzo el administrador lo cierra y se borra completo: la Copa parte de cero." },
+  { titulo: "Formato", texto: "- **6 fechas libres**: Verano 1 a Verano 6. Se juegan cualquier día, del 1 de enero al 1 de marzo.\n- Cuentan las **3 mejores tarjetas** de cada jugador.\n- Stableford neto, igual que la Copa.\n- La tarjeta vale con **al menos 3 jugadores Grosspi** en el grupo." },
+  { titulo: "HCP", texto: "Se juega con las reglas de HCP " + y + ":\n\n- HCP inicial: el HCP final " + (y - 1) + ".\n- Fechas 1 y 2: con el HCP inicial.\n- Desde la fecha 3: promedio de las 2 mejores entre el inicial y las tarjetas anteriores; desde la fecha 6, las 2 mejores de las últimas 5.\n- El HCP **nunca sube más de 1 punto** de una fecha a la siguiente.\n- Antes de jugar se anota el **HCP de Federación** de cada uno. Si es menor que el de la app, se juega con ese." },
+  { titulo: "Tarjetas", texto: "Igual que en la Copa: se anota en vivo o se sube la tarjeta con foto, y el administrador la aprueba." },
+];
+function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRounds, hcpPorAnio, siguiente, onEditar }) {
+  const [paso, setPaso] = useState(null); // null | "crear" | "cerrar"
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const yVer = Object.keys(temporadas || {}).map(Number).filter(y => temporadas[y]?.verano).sort((a, b) => b - a)[0] || null;
+  const hoy = hoyISO();
+  const puedeCrear = !yVer && !temporadas?.[siguiente] && hoy >= `${siguiente - 1}-11-15` && hoy <= `${siguiente}-03-01`;
+  if (!yVer && !puedeCrear && !msg) return null;
+  const rondasVer = yVer ? rounds.filter(r => roundYear(r) === yVer && esFechaVerano(r.name)) : [];
+  const nTarjetas = rondasVer.reduce((a, r) => a + Object.keys(r.scores || {}).length, 0);
+  const err = (e) => setMsg({ type: "err", text: e.message === "TIMEOUT" ? "Sin confirmación del servidor (¿sin señal?). Revisa antes de repetir." : "No se pudo: " + e.message });
+  const crear = async () => {
+    setOcupado(true); setMsg(null);
+    try {
+      const y = siguiente, fin = hcpFinalAnio(players, rounds, y - 1, hcpPorAnio), ini = hcpPorAnio[y - 1 >= 2027 ? y - 1 : 2026] || {};
+      const hcp = {};
+      players.forEach(p => { const gp = fin[p.id] ?? ini[p.id]?.inicial; if (gp != null) hcp[p.id] = { gp, fed: null, inicial: gp }; });
+      await saveTemporada(y, { year: y, verano: true, nombre: VERANO_NOMBRE, inicio: `${y}-01-01`, fin: `${y}-03-01`, premiacion: "",
+        mejores: VERANO_MEJORES, minJugadores: 3, cuota: "", rondas: VERANO_RONDAS, reglaHcp: "menor", pctNuevos: 80, hcp,
+        reglamento: BASES_VERANO(y), actualizada: new Date().toISOString() });
+      setPaso(null); setMsg({ type: "ok", text: `Abierto de Verano ${y} creado. Desde el 1 de enero las tarjetas van al Abierto.` });
+    } catch (e) { err(e); } finally { setOcupado(false); }
+  };
+  const cerrar = async () => {
+    setOcupado(true); setMsg(null);
+    try {
+      const ids = rondasVer.map(r => r.id);
+      if (ids.length) { await saveRounds(rounds.filter(r => !ids.includes(r.id))); await fbDeleteRoundPhotos(ids); }
+      await saveTemporada(yVer, null);
+      setPaso(null); setMsg({ type: "ok", text: `Abierto de Verano borrado. Ya puedes abrir la temporada ${yVer}.` });
+    } catch (e) { err(e); } finally { setOcupado(false); }
+  };
+  return (
+    <div style={{ border: "1px solid #e6dfcf", backgroundColor: "#f8f5ee", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+      <div style={{ fontSize: 16, fontWeight: 700, color: "#1f2933" }}>{VERANO_NOMBRE}{yVer ? ` ${yVer}` : ""}</div>
+      {msg && <div role="status" style={{ marginTop: 8, fontSize: 14.5, fontWeight: 600, color: msg.type === "ok" ? "#14532d" : "#991b1b" }}>{msg.text}</div>}
+      {yVer ? (
+        <>
+          <div style={{ fontSize: 14.5, color: "#374151", marginTop: 4 }}>
+            Amistoso en curso · {nTarjetas === 1 ? "1 tarjeta" : `${nTarjetas} tarjetas`} en {rondasVer.length === 1 ? "1 fecha" : `${rondasVer.length} fechas`} · cuentan las {mejoresAnio(yVer)} mejores de {rondasAnio(yVer).length}.
+          </div>
+          {paso === "cerrar" ? (
+            <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 8, border: "1px solid #e0b4ae", backgroundColor: "#fef2f2" }}>
+              <div style={{ fontSize: 15, color: "#7f1d1d", fontWeight: 600 }}>
+                Se borran {nTarjetas === 1 ? "la tarjeta" : `las ${nTarjetas} tarjetas`} del Abierto, sus fotos y su configuración. No se puede deshacer. Las temporadas 2025 y 2026 no se tocan.
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                <button disabled={ocupado} style={{ ...S.btn, ...S.btnP, backgroundColor: "#9b2c2c", border: "1px solid #9b2c2c" }} onClick={cerrar}>{ocupado ? "Borrando…" : "Sí, borrar el Abierto"}</button>
+                <button disabled={ocupado} style={{ ...S.btn, ...S.btnS }} onClick={() => setPaso(null)}>No, volver</button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              <button style={{ ...S.btn, ...S.btnS }} onClick={() => onEditar(yVer)}>Editar HCP y fechas</button>
+              <button style={{ ...S.btn, ...S.btnS, border: "1px solid #e0b4ae", backgroundColor: "#fef2f2", color: "#9b2c2c" }} onClick={() => setPaso("cerrar")}>Cerrar y borrar el Abierto</button>
+            </div>
+          )}
+        </>
+      ) : puedeCrear ? (
+        <>
+          <div style={{ fontSize: 14.5, color: "#374151", marginTop: 4 }}>
+            Amistoso de verano para probar la app y las reglas {siguiente} antes de marzo. 6 fechas libres del 1 de enero al 1 de marzo, cuentan las 3 mejores. Parte con el HCP final {siguiente - 1} de cada jugador. Después se borra y la Copa {siguiente} parte de cero.
+          </div>
+          {paso === "crear" ? (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              <button disabled={ocupado} style={{ ...S.btn, ...S.btnP }} onClick={crear}>{ocupado ? "Creando…" : "Sí, crear el Abierto"}</button>
+              <button disabled={ocupado} style={{ ...S.btn, ...S.btnS }} onClick={() => setPaso(null)}>No, volver</button>
+            </div>
+          ) : (
+            <button style={{ ...S.btn, ...S.btnP, marginTop: 10 }} onClick={() => setPaso("crear")}>Crear el Abierto de Verano {siguiente}</button>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, saveRounds, hcpPorAnio }) {
+  const todos = Object.keys(temporadas || {}).map(Number).filter(y => y >= 2027);
+  const anios = todos.filter(y => !temporadas[y]?.verano).sort((a, b) => b - a);
+  const hayVerano = todos.some(y => temporadas[y]?.verano);
   const siguiente = Math.max(2026, ...anios) + 1;
   const [editando, setEditando] = useState(null); // año
   if (editando) {
@@ -6768,8 +6987,9 @@ function TemporadasAdmin({ players, rounds, temporadas, saveTemporada, hcpPorAni
     <div style={S.card}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
         <h2 style={{...S.cardTitle,margin:0}}>Temporadas</h2>
-        <button style={{...S.btn,...S.btnP}} onClick={() => setEditando(siguiente)}>＋ Abrir temporada {siguiente}</button>
+        {!hayVerano && <button style={{...S.btn,...S.btnP}} onClick={() => setEditando(siguiente)}>＋ Abrir temporada {siguiente}</button>}
       </div>
+      <AbiertoVeranoAdmin players={players} rounds={rounds} temporadas={temporadas} saveTemporada={saveTemporada} saveRounds={saveRounds} hcpPorAnio={hcpPorAnio} siguiente={siguiente} onEditar={setEditando} />
       <p style={{fontSize:12,color:"#4b5563",margin:"0 0 10px"}}>
         Cada temporada define fechas, rondas, cuántas tarjetas cuentan, los HCP iniciales y el reglamento. 2025 y 2026 quedan como están.
       </p>
@@ -6808,12 +7028,12 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
   }, [rounds, prev, players, hcpPorAnio]);
 
   const [d, setD] = useState(() => ({
-    inicio: actual?.inicio || `${year}-03-01`,
-    fin: actual?.fin || `${year}-12-06`,
-    premiacion: actual?.premiacion || `${year}-12-10`,
+    inicio: actual?.inicio || (year === 2027 ? "2027-03-02" : `${year}-03-01`),
+    fin: actual?.fin || (year === 2027 ? "2027-12-12" : `${year}-12-06`),
+    premiacion: actual?.premiacion || (year === 2027 ? "2027-12-15" : `${year}-12-10`),
     mejores: String(actual?.mejores ?? 7),
     minJugadores: String(actual?.minJugadores ?? 3),
-    cuota: actual?.cuota || "",
+    cuota: actual?.cuota || (year === 2027 && !actual ? "$100.000" : ""),
     rondas: (actual?.rondas?.length ? actual.rondas : ROUND_NAMES).join("\n"),
     reglaHcp: actual?.reglaHcp || "menor",
     pctNuevos: String(actual?.pctNuevos ?? 80),
@@ -6856,6 +7076,7 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
       year, inicio: d.inicio, fin: d.fin, premiacion: d.premiacion,
       mejores, minJugadores: minJ > 0 ? minJ : 3, cuota: d.cuota.trim(), rondas,
       reglaHcp: d.reglaHcp, pctNuevos: Number(d.pctNuevos) || 80, hcp,
+      ...(actual?.verano ? { verano: true, nombre: actual.nombre || VERANO_NOMBRE } : {}),
       reglamento: caps.filter(c => (c.titulo || "").trim() || (c.texto || "").trim()).map(c => ({ titulo: (c.titulo || "").trim(), texto: c.texto || "" })),
       actualizada: new Date().toISOString(),
     };
@@ -6873,7 +7094,7 @@ function TemporadaEditor({ year, actual, players, rounds, hcpPorAnio, saveTempor
   return (
     <div style={S.card}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:8}}>
-        <h2 style={{...S.cardTitle,margin:0}}>Temporada {year}{actual ? "" : " · nueva"}</h2>
+        <h2 style={{...S.cardTitle,margin:0}}>{actual?.verano ? `Abierto de Verano ${year}` : `Temporada ${year}`}{actual ? "" : " · nueva"}</h2>
         <button style={{...S.btn,...S.btnS,padding:"6px 12px"}} onClick={onClose}>← Volver</button>
       </div>
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
@@ -7120,7 +7341,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
   return (
     <div style={S.view}>
       <div style={S.hdr}><h1 style={S.title}>Configuración</h1></div>
-      <TemporadasAdmin players={players} rounds={rounds} temporadas={temporadas || {}} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio || {2026: hcp2026}} />
+      <TemporadasAdmin players={players} rounds={rounds} temporadas={temporadas || {}} saveTemporada={saveTemporada} saveRounds={saveRounds} hcpPorAnio={hcpPorAnio || {2026: hcp2026}} />
       <ModoPruebaCard />
       <div style={S.card}>
         <h2 style={S.cardTitle}>Cancha</h2>
@@ -7327,7 +7548,7 @@ function Reglamento({ hcp2026, saveHcp2026, isAdmin, year, temporada }) {
     const secciones = [...caps.map((c, i) => ({ id: i, label: c.titulo || `Capítulo ${i + 1}` })), { id: "hcp", label: `HCP ${year}` }];
     return (
       <div style={S.view}>
-        <div style={S.hdr}><h1 style={S.title}>Reglamento Copa Grosspi {year}</h1></div>
+        <div style={S.hdr}><h1 style={S.title}>{esVerano(year) ? "Bases del Abierto de Verano" : `Reglamento Copa Grosspi ${year}`}</h1></div>
         <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:16}}>
           {secciones.map(x => (
             <button key={x.id} style={{...S.chip,...(sec===x.id?{backgroundColor:"#1a472a",color:"#fff",borderColor:"#1a472a"}:{})}} onClick={()=>setSec(x.id)}>{x.label}</button>
