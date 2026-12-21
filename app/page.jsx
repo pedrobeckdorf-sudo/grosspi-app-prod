@@ -55,7 +55,14 @@ function esVerano(y) { return !!temporadaDe(y)?.verano; }
 function nombreCampeonato(y) { return esVerano(y) ? (temporadaDe(y).nombre || VERANO_NOMBRE) : `Campeonato Grosspi ${y}`; }
 function etiquetaCopa(fecha) { return esVerano(anioDeFecha(fecha)) ? "Abierto de Verano" : "Copa Grosspi"; }
 const esFechaVerano = (rn) => /^verano/i.test(String(rn || ""));
-function anioDeFecha(d) { const n = Number(String(d || "").slice(0, 4)); return n > 1900 ? n : null; }
+function anioDeFecha(d) {
+  const s = String(d || ""), n = Number(s.slice(0, 4));
+  if (!(n > 1900)) return null;
+  // El Abierto de Verano puede partir en diciembre: desde su inicio, las fechas son de la temporada siguiente
+  const t = TEMPORADAS_CACHE && TEMPORADAS_CACHE[n + 1];
+  if (t && t.verano && t.inicio && s.slice(0, 10) >= t.inicio) return n + 1;
+  return n;
+}
 
 // Objeto HCP del año elegido con el HCP de TODAS las temporadas colgado (no enumerable, así
 // no se cuela en spreads ni en Object.entries). calcDynamicHcp lo usa para que cada temporada
@@ -629,7 +636,7 @@ function fechaLocal(d) {
 // Helper: get year from a round
 function roundYear(r) {
   if (!r.date) return 2025;
-  return new Date(r.date).getFullYear();
+  return anioDeFecha(r.date) || new Date(r.date).getFullYear();
 }
 
 // Compute rankings dynamically from round data (for 2026+)
@@ -870,7 +877,7 @@ export default function App() {
   useEffect(() => {
     if (!loaded || !tempLoaded || yearInit.current) return;
     yearInit.current = true;
-    const hoy = new Date().getFullYear();
+    const hoy = anioDeFecha(hoyISO()) || new Date().getFullYear();
     const conDatos = [...new Set([...rounds.map(roundYear), ...Object.keys(temporadas).map(Number)])].filter(y => y && y <= hoy);
     if (conDatos.length) setYear(Math.max(...conDatos));
   }, [loaded, tempLoaded, rounds, temporadas]);
@@ -1082,7 +1089,7 @@ export default function App() {
     rounds
       .filter(r => roundYear(r) === year)
       .sort((a, b) => new Date(a.date) - new Date(b.date))
-  , [rounds, year]);
+  , [rounds, year, temporadas]);
 
   // Rankings depend on the year
   const annual2025 = histLoaded ? ANNUAL_2025 : EMPTY_OBJ;
@@ -1515,7 +1522,7 @@ function TarjetasEnRevision({ pendingIndex, players }) {
 // 2 · Fecha en curso: la ronda del mes (según su nombre); si los nombres no traen mes, la última con tarjetas
 function rondaEnCurso(year, rounds) {
   const h = new Date();
-  if (h.getFullYear() !== year) return null;
+  if ((anioDeFecha(hoyISO()) || h.getFullYear()) !== year) return null;
   const hoy = hoyISO();
   const t = temporadaDe(year);
   const fin = t?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
@@ -4816,7 +4823,7 @@ function compressPhotoForDB(dataUrl) {
 // ======== PLAYER PHOTO UPLOAD (jugadores) ========
 // Aviso (no bloquea): la temporada del año en curso ya cerró
 function AvisoTemporadaCerrada() {
-  const y = new Date().getFullYear();
+  const y = anioDeFecha(hoyISO()) || new Date().getFullYear();
   const fin = temporadaDe(y)?.fin || (y === 2026 ? "2026-12-07" : `${y}-12-31`);
   const h = new Date();
   const hoy = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}-${String(h.getDate()).padStart(2, "0")}`;
@@ -5781,7 +5788,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
     try {
       const loadedAt = new Date().toISOString();
       const source = activeReqId ? "pending" : "admin";
-      const yr = new Date(date + "T12:00:00").getFullYear();
+      const yr = anioDeFecha(date) || new Date(date + "T12:00:00").getFullYear();
 
       // Agrupar por la ronda que le toca a cada jugador
       const grupos = {};
@@ -6890,9 +6897,10 @@ function hcpFinalAnio(players, rounds, y, hcpPorAnio) {
   const rk = computeRankingsFromRounds(players, yr, y, conTemporadas(base, hcpPorAnio));
   return Object.fromEntries(rk.filter(r => r.currentHcp != null).map(r => [r.id, r.currentHcp]));
 }
-const BASES_VERANO = (y) => [
-  { titulo: "Qué es", texto: "**Amistoso de verano.** Sirve para jugar en enero y febrero y para probar la app y las reglas nuevas antes de la Copa Grosspi " + y + ".\n\n**No cuenta para la Copa " + y + ".** Antes de marzo el administrador lo cierra y se borra completo: la Copa parte de cero." },
-  { titulo: "Formato", texto: "- **6 fechas libres**: Verano 1 a Verano 6. Se juegan cualquier día, del 1 de enero al 1 de marzo.\n- Cuentan las **3 mejores tarjetas** de cada jugador.\n- Stableford neto, igual que la Copa.\n- La tarjeta vale con **al menos 3 jugadores Grosspi** en el grupo." },
+const diaMes = (iso) => fechaLocal(iso).toLocaleDateString("es-CL", { day: "numeric", month: "long" });
+const BASES_VERANO = (y, inicio) => [
+  { titulo: "Qué es", texto: "**Amistoso de verano.** Sirve para jugar en el verano y para probar la app y las reglas nuevas antes de la Copa Grosspi " + y + ".\n\n**No cuenta para la Copa " + y + ".** Antes de marzo el administrador lo cierra y se borra completo: la Copa parte de cero." },
+  { titulo: "Formato", texto: "- **6 fechas libres**: Verano 1 a Verano 6. Se juegan cualquier día, del " + diaMes(inicio || (y + "-01-01")) + " al 1 de marzo.\n- Cuentan las **3 mejores tarjetas** de cada jugador.\n- Stableford neto, igual que la Copa.\n- La tarjeta vale con **al menos 3 jugadores Grosspi** en el grupo." },
   { titulo: "HCP", texto: "Se juega con las reglas de HCP " + y + ":\n\n- HCP inicial: el HCP final " + (y - 1) + ".\n- Fechas 1 y 2: con el HCP inicial.\n- Desde la fecha 3: promedio de las 2 mejores entre el inicial y las tarjetas anteriores; desde la fecha 6, las 2 mejores de las últimas 5.\n- El HCP **nunca sube más de 1 punto** de una fecha a la siguiente.\n- Antes de jugar se anota el **HCP de Federación** de cada uno. Si es menor que el de la app, se juega con ese." },
   { titulo: "Tarjetas", texto: "Igual que en la Copa: se anota en vivo o se sube la tarjeta con foto, y el administrador la aprueba." },
 ];
@@ -6913,10 +6921,22 @@ function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRo
       const y = siguiente, fin = hcpFinalAnio(players, rounds, y - 1, hcpPorAnio), ini = hcpPorAnio[y - 1 >= 2027 ? y - 1 : 2026] || {};
       const hcp = {};
       players.forEach(p => { const gp = fin[p.id] ?? ini[p.id]?.inicial; if (gp != null) hcp[p.id] = { gp, fed: null, inicial: gp }; });
-      await saveTemporada(y, { year: y, verano: true, nombre: VERANO_NOMBRE, inicio: `${y}-01-01`, fin: `${y}-03-01`, premiacion: "",
+      const inicio = hoy < `${y}-01-01` ? hoy : `${y}-01-01`;
+      await saveTemporada(y, { year: y, verano: true, nombre: VERANO_NOMBRE, inicio, fin: `${y}-03-01`, premiacion: "",
         mejores: VERANO_MEJORES, minJugadores: 3, cuota: "", rondas: VERANO_RONDAS, reglaHcp: "menor", pctNuevos: 80, hcp,
-        reglamento: BASES_VERANO(y), actualizada: new Date().toISOString() });
-      setPaso(null); setMsg({ type: "ok", text: `Abierto de Verano ${y} creado. Desde el 1 de enero las tarjetas van al Abierto.` });
+        reglamento: BASES_VERANO(y, inicio), actualizada: new Date().toISOString() });
+      setPaso(null); setMsg({ type: "ok", text: `Abierto de Verano ${y} creado. Las tarjetas y salidas desde hoy van al Abierto.` });
+    } catch (e) { err(e); } finally { setOcupado(false); }
+  };
+  const tVer = yVer ? temporadas[yVer] : null;
+  const parteDespues = !!(tVer && tVer.inicio && tVer.inicio > hoy);
+  const partirHoy = async () => {
+    setOcupado(true); setMsg(null);
+    try {
+      const antes = "del " + diaMes(tVer.inicio) + " al", ahora = "del " + diaMes(hoy) + " al";
+      const reglamento = (tVer.reglamento || []).map(c => ({ ...c, texto: String(c.texto || "").replace(antes, ahora) }));
+      await saveTemporada(yVer, { ...tVer, inicio: hoy, reglamento, actualizada: new Date().toISOString() });
+      setMsg({ type: "ok", text: "Listo: las tarjetas y salidas desde hoy van al Abierto." });
     } catch (e) { err(e); } finally { setOcupado(false); }
   };
   const cerrar = async () => {
@@ -6935,8 +6955,14 @@ function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRo
       {yVer ? (
         <>
           <div style={{ fontSize: 14.5, color: "#374151", marginTop: 4 }}>
-            Amistoso en curso · {nTarjetas === 1 ? "1 tarjeta" : `${nTarjetas} tarjetas`} en {rondasVer.length === 1 ? "1 fecha" : `${rondasVer.length} fechas`} · cuentan las {mejoresAnio(yVer)} mejores de {rondasAnio(yVer).length}.
+            {parteDespues ? `Parte el ${diaMes(tVer.inicio)}` : "Amistoso en curso"} · {nTarjetas === 1 ? "1 tarjeta" : `${nTarjetas} tarjetas`} en {rondasVer.length === 1 ? "1 fecha" : `${rondasVer.length} fechas`} · cuentan las {mejoresAnio(yVer)} mejores de {rondasAnio(yVer).length}.
           </div>
+          {parteDespues && paso !== "cerrar" && (
+            <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 8, border: "1px solid #d9c48f", backgroundColor: "#fbf7ea" }}>
+              <div style={{ fontSize: 15, color: "#1f2937" }}>Lo que se juegue o agende antes del {diaMes(tVer.inicio)} <b>no entra al Abierto</b>.</div>
+              <button disabled={ocupado} style={{ ...S.btn, ...S.btnP, marginTop: 8 }} onClick={partirHoy}>{ocupado ? "Guardando…" : "Que parta hoy"}</button>
+            </div>
+          )}
           {paso === "cerrar" ? (
             <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 8, border: "1px solid #e0b4ae", backgroundColor: "#fef2f2" }}>
               <div style={{ fontSize: 15, color: "#7f1d1d", fontWeight: 600 }}>
@@ -6957,7 +6983,7 @@ function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRo
       ) : puedeCrear ? (
         <>
           <div style={{ fontSize: 14.5, color: "#374151", marginTop: 4 }}>
-            Amistoso de verano para probar la app y las reglas {siguiente} antes de marzo. 6 fechas libres del 1 de enero al 1 de marzo, cuentan las 3 mejores. Parte con el HCP final {siguiente - 1} de cada jugador. Después se borra y la Copa {siguiente} parte de cero.
+            Amistoso de verano para probar la app y las reglas {siguiente} antes de marzo. 6 fechas libres desde hoy hasta el 1 de marzo, cuentan las 3 mejores. Parte con el HCP final {siguiente - 1} de cada jugador. Después se borra y la Copa {siguiente} parte de cero.
           </div>
           {paso === "crear" ? (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
@@ -7342,7 +7368,7 @@ function Settings({players, savePlayers, rounds, saveRounds, hcp2026, saveHcp202
     <div style={S.view}>
       <div style={S.hdr}><h1 style={S.title}>Configuración</h1></div>
       <TemporadasAdmin players={players} rounds={rounds} temporadas={temporadas || {}} saveTemporada={saveTemporada} saveRounds={saveRounds} hcpPorAnio={hcpPorAnio || {2026: hcp2026}} />
-      <ModoPruebaCard />
+      {MODO_PRUEBA && <ModoPruebaCard />}
       <div style={S.card}>
         <h2 style={S.cardTitle}>Cancha</h2>
         <p style={{color:"#4b5563",fontSize:13}}>Las Lomas de La Dehesa · Par {PAR_TOTAL}</p>
