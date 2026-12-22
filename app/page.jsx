@@ -879,7 +879,9 @@ export default function App() {
     yearInit.current = true;
     const hoy = anioDeFecha(hoyISO()) || new Date().getFullYear();
     const conDatos = [...new Set([...rounds.map(roundYear), ...Object.keys(temporadas).map(Number)])].filter(y => y && y <= hoy);
-    if (conDatos.length) setYear(Math.max(...conDatos));
+    const veranoVigente = Object.keys(temporadas).map(Number).filter(y => temporadas[y]?.verano && hoyISO() <= (temporadas[y].fin || `${y}-03-01`));
+    if (veranoVigente.length) setYear(Math.max(...veranoVigente));
+    else if (conDatos.length) setYear(Math.max(...conDatos));
   }, [loaded, tempLoaded, rounds, temporadas]);
 
   // Solicitudes pendientes: sólo las necesita el admin (traen fotos en base64)
@@ -1172,7 +1174,7 @@ export default function App() {
       const g = rk.find(p => p.tarjetas > 0);
       let pic = null;
       const ed = picado?.[y];
-      if (ed?.status === "finalizada" && ed.scores) {
+      if (picadoTerminada(ed) && ed.scores) {
         const top3 = rk.filter(p => p.tarjetas > 0).slice(0, PICADO_TOP_EXCLUIDOS).map(p => p.id);
         const filas = Object.entries(ed.scores).filter(([, e]) => e && Array.isArray(e.holes)).map(([pid, e]) => ({
           pid, name: players.find(p => p.id === pid)?.name || pid, excluido: top3.includes(pid), ...picadoResult(e.holes, e.hcp) }));
@@ -1316,7 +1318,7 @@ export default function App() {
             <button onClick={salirModoPrueba} style={{border:"1px solid rgba(255,255,255,.6)",background:"transparent",color:"#fff",borderRadius:6,padding:"3px 8px",fontSize:11,cursor:"pointer"}}>Salir</button>
           </div>
         )}
-        {view==="dashboard" && <Dashboard rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={pendingIndex} movimiento={movimiento}
+        {view==="dashboard" && <Dashboard temporadas={temporadas} saveTemporada={saveTemporada} rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={pendingIndex} movimiento={movimiento}
           salidas={salidas} enVivo={enVivo} guardarSalida={guardarSalida} guardarVivo={guardarVivo} allRounds={rounds} objeciones={objeciones} />}
         {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} movimiento={movimiento} rounds={yearRounds} />}
         {view==="resumen" && <ResumenTemporada rankings={rankings} rounds={yearRounds} players={players} year={year} hcpData={hcpYear} />}
@@ -3218,7 +3220,7 @@ function Novedades({ rounds, rankings, movimiento, nav }) {
   );
 }
 
-function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado, pendingIndex, movimiento, salidas, enVivo, guardarSalida, guardarVivo, allRounds, objeciones}) {
+function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado, pendingIndex, movimiento, salidas, enVivo, guardarSalida, guardarVivo, allRounds, objeciones, temporadas, saveTemporada}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
   const months = year === 2025
@@ -3235,6 +3237,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
         <div><h1 style={S.title}>{nombreCampeonato(year)}</h1><p style={{...S.sub, marginBottom:0}}>{esVerano(year) ? `Amistoso de verano · no cuenta para la Copa ${year} · Mejores ${mejoresAnio(year)} tarjetas de ${rondasAnio(year).length}` : `Stableford Neto · Mejores ${mejoresAnio(year)} Tarjetas · Las Lomas de La Dehesa`}</p></div>
         <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
       </div>
+      {isAdmin && saveTemporada && <AjusteFechasVerano temporadas={temporadas} saveTemporada={saveTemporada} enInicio />}
       <Novedades rounds={rounds} rankings={rankings} movimiento={movimiento} nav={nav} />
       {isAdmin && <ObjecionesAdmin objeciones={objeciones} players={players} rounds={allRounds || rounds} nav={nav} />}
       <EnVivoInicio enVivo={enVivo} players={players} guardarVivo={guardarVivo} nav={nav} hcpDe={hcpVivo} />
@@ -6905,6 +6908,38 @@ const BASES_VERANO = (y, inicio, fin) => [
   { titulo: "HCP", texto: "Se juega con las reglas de HCP " + y + ":\n\n- HCP inicial: el HCP final " + (y - 1) + ".\n- Fechas 1 y 2: con el HCP inicial.\n- Desde la fecha 3: promedio de las 2 mejores entre el inicial y las tarjetas anteriores; desde la fecha 6, las 2 mejores de las últimas 5.\n- El HCP **nunca sube más de 1 punto** de una fecha a la siguiente.\n- Antes de jugar se anota el **HCP de Federación** de cada uno. Si es menor que el de la app, se juega con ese." },
   { titulo: "Tarjetas", texto: "Igual que en la Copa: se anota en vivo o se sube la tarjeta con foto, y el administrador la aprueba." },
 ];
+// Un Abierto creado con las fechas antiguas (parte más adelante, o termina el 1 de marzo): un toque para dejarlo de hoy al último día de febrero
+function AjusteFechasVerano({ temporadas, saveTemporada, enInicio }) {
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const yVer = Object.keys(temporadas || {}).map(Number).filter(y => temporadas[y]?.verano).sort((a, b) => b - a)[0] || null;
+  const tVer = yVer ? temporadas[yVer] : null, hoy = hoyISO();
+  const parteDespues = !!(tVer && tVer.inicio && tVer.inicio > hoy);
+  const finViejo = !!(tVer && tVer.fin === `${yVer}-03-01`);
+  const caja = { marginTop: enInicio ? 0 : 10, marginBottom: enInicio ? 12 : 0, padding: "10px 12px", borderRadius: 8, border: "1px solid #d9c48f", backgroundColor: "#fbf7ea" };
+  if (!tVer || !(parteDespues || finViejo)) return msg ? <div role="status" style={{ ...caja, fontSize: 15, fontWeight: 600, color: msg.type === "ok" ? "#14532d" : "#991b1b" }}>{msg.text}</div> : null;
+  const iniNuevo = parteDespues ? hoy : tVer.inicio, finNuevo = finViejo ? finVerano(yVer) : tVer.fin;
+  const aplicar = async () => {
+    setOcupado(true); setMsg(null);
+    try {
+      const frase = "del " + diaMes(iniNuevo) + " al " + diaMes(finNuevo);
+      const reglamento = (tVer.reglamento || []).map(c => ({ ...c, texto: String(c.texto || "").replace(/del \d{1,2} de [a-záéíóú]+ al \d{1,2} de [a-záéíóú]+/i, frase) }));
+      await saveTemporada(yVer, { ...tVer, inicio: iniNuevo, fin: finNuevo, reglamento, actualizada: new Date().toISOString() });
+      setMsg({ type: "ok", text: `Listo: el Abierto va ${frase}.` });
+    } catch (e) { setMsg({ type: "err", text: e.message === "TIMEOUT" ? "Sin confirmación del servidor (¿sin señal?). Revisa antes de repetir." : "No se pudo: " + e.message }); }
+    finally { setOcupado(false); }
+  };
+  return (
+    <div style={caja}>
+      <div style={{ fontSize: 15, color: "#1f2937" }}>
+        {enInicio ? <><b>Abierto de Verano:</b> hoy </> : "Hoy "}está fijado del {diaMes(tVer.inicio)} al {diaMes(tVer.fin)}.{parteDespues ? <> Lo que se juegue o agende antes <b>no entra al Abierto</b>.</> : null}
+      </div>
+      {msg && <div role="status" style={{ marginTop: 6, fontSize: 14.5, fontWeight: 600, color: "#991b1b" }}>{msg.text}</div>}
+      <button disabled={ocupado} style={{ ...S.btn, ...S.btnP, marginTop: 8, whiteSpace: "normal" }} onClick={aplicar}>{ocupado ? "Guardando…" : `Dejarlo ${parteDespues ? "de hoy" : `del ${diaMes(iniNuevo)}`} al ${diaMes(finNuevo)}`}</button>
+    </div>
+  );
+}
+
 function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRounds, hcpPorAnio, siguiente, onEditar }) {
   const [paso, setPaso] = useState(null); // null | "crear" | "cerrar"
   const [ocupado, setOcupado] = useState(false);
@@ -6931,17 +6966,6 @@ function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRo
   };
   const tVer = yVer ? temporadas[yVer] : null;
   const parteDespues = !!(tVer && tVer.inicio && tVer.inicio > hoy);
-  const finViejo = !!(tVer && tVer.fin === `${yVer}-03-01`); // creado antes de fijar el término en el último día de febrero
-  const iniNuevo = tVer ? (parteDespues ? hoy : tVer.inicio) : null, finNuevo = tVer ? (finViejo ? finVerano(yVer) : tVer.fin) : null;
-  const partirHoy = async () => {
-    setOcupado(true); setMsg(null);
-    try {
-      const frase = "del " + diaMes(iniNuevo) + " al " + diaMes(finNuevo);
-      const reglamento = (tVer.reglamento || []).map(c => ({ ...c, texto: String(c.texto || "").replace(/del \d{1,2} de [a-záéíóú]+ al \d{1,2} de [a-záéíóú]+/i, frase) }));
-      await saveTemporada(yVer, { ...tVer, inicio: iniNuevo, fin: finNuevo, reglamento, actualizada: new Date().toISOString() });
-      setMsg({ type: "ok", text: `Listo: el Abierto va ${frase}.` });
-    } catch (e) { err(e); } finally { setOcupado(false); }
-  };
   const cerrar = async () => {
     setOcupado(true); setMsg(null);
     try {
@@ -6960,14 +6984,7 @@ function AbiertoVeranoAdmin({ players, rounds, temporadas, saveTemporada, saveRo
           <div style={{ fontSize: 14.5, color: "#374151", marginTop: 4 }}>
             {parteDespues ? `Parte el ${diaMes(tVer.inicio)}` : "Amistoso en curso"} · {nTarjetas === 1 ? "1 tarjeta" : `${nTarjetas} tarjetas`} en {rondasVer.length === 1 ? "1 fecha" : `${rondasVer.length} fechas`} · cuentan las {mejoresAnio(yVer)} mejores de {rondasAnio(yVer).length}.
           </div>
-          {(parteDespues || finViejo) && paso !== "cerrar" && (
-            <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 8, border: "1px solid #d9c48f", backgroundColor: "#fbf7ea" }}>
-              <div style={{ fontSize: 15, color: "#1f2937" }}>
-                Hoy está fijado del {diaMes(tVer.inicio)} al {diaMes(tVer.fin)}.{parteDespues ? <> Lo que se juegue o agende antes <b>no entra al Abierto</b>.</> : null}
-              </div>
-              <button disabled={ocupado} style={{ ...S.btn, ...S.btnP, marginTop: 8, whiteSpace: "normal" }} onClick={partirHoy}>{ocupado ? "Guardando…" : `Dejarlo ${parteDespues ? "de hoy" : `del ${diaMes(iniNuevo)}`} al ${diaMes(finNuevo)}`}</button>
-            </div>
-          )}
+          {paso !== "cerrar" && <AjusteFechasVerano temporadas={temporadas} saveTemporada={saveTemporada} />}
           {paso === "cerrar" ? (
             <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 8, border: "1px solid #e0b4ae", backgroundColor: "#fef2f2" }}>
               <div style={{ fontSize: 15, color: "#7f1d1d", fontWeight: 600 }}>
@@ -7751,6 +7768,12 @@ const PICADO_MAX_TARJETA = 4;
 // Desempate en una sola ronda: últimos 9, 6, 3 y último hoyo (mismo criterio en neto y gross)
 const PICADO_COUNTBACK = [9, 6, 3, 1];
 
+function picadoTerminada(ed) {
+  if (!ed) return false;
+  if (ed.status === "finalizada") return true;
+  if (!ed.date) return false;
+  return Math.round((fechaLocal(hoyISO()) - fechaLocal(ed.date)) / 86400000) > 2;
+}
 function picadoYearRounds(allRounds, year) {
   return allRounds
     .filter(r => roundYear(r) === year)
@@ -8053,7 +8076,7 @@ function CopaPicado({ players, allRounds, hcp2026, picado, isAdmin, initialYear,
               </div>
               <div style={{ textAlign: "right" }}>
                 <div style={{ fontWeight: 600 }}>{p.campeon ? p.campeon.name : "—"}</div>
-                <div style={{ fontSize: 11, color: "#4b5563" }}>{p.campeon ? `${p.campeon.net} pts · ${p.status === "finalizada" ? "campeón" : "líder"}` : "sin tarjetas"}</div>
+                <div style={{ fontSize: 11, color: "#4b5563" }}>{p.campeon ? `${p.campeon.net} pts · ${picadoTerminada(p) ? "campeón" : "líder"}` : "sin tarjetas"}</div>
               </div>
             </div>
           ))}
