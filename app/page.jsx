@@ -1330,7 +1330,7 @@ export default function App() {
         {view==="player-detail" && <PlayerDetail pid={selPlayer} rankings={rankings} rounds={yearRounds} allRounds={rounds} nav={nav} year={year} hcp2026={hcpYear} players={players} isAdmin={isAdmin} />}
         {view==="stats" && <Stats allRounds={rounds} players={players} rankings={rankings} year={year} hcp2026={hcpYear} availableYears={availableYears} />}
         {view==="compare" && <Compare rankings={rankings} cmpIds={cmpIds} setCmpIds={setCmpIds} rounds={yearRounds} allRounds={rounds} players={players} hcp2026={hcpYear} />}
-        {view==="manual" && isAdmin && <ManualEntry players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} enVivo={enVivo} guardarVivo={guardarVivo} />}
+        {view==="manual" && isAdmin && <CargarAdmin salidas={salidas} enviarSolicitudes={enviarSolicitudes} players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} enVivo={enVivo} guardarVivo={guardarVivo} />}
         {view==="manual" && !isAdmin && <PlayerPhotoUpload salidas={salidas} players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={pendingIndex}
           enVivo={enVivo} guardarVivo={guardarVivo} hcpData={hcpYear} enviarSolicitudes={enviarSolicitudes} />}
         {view==="mas" && <MasView nav={nav} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
@@ -2505,6 +2505,7 @@ function AccionesVivo({ v, yo, onAbrir }) {
 // En la base los hoyos sin jugar van como -1 (Firebase no guarda nulos dentro de una lista)
 const filaVivo = (row) => Array.from({ length: 18 }, (_, i) => { const v = row == null ? null : row[i]; return v == null || v === "" || Number(v) < 0 ? null : Number(v); });
 const filaParaDB = (row) => filaVivo(row).map(v => (v == null ? -1 : v));
+const horaCorta = (h) => (/^\d{1,2}:\d{2}$/.test(String(h || "")) ? String(h).replace(/^0/, "") : "");
 const fechaCorta = (d) => { try { return new Date(d + "T12:00:00").toLocaleDateString("es-CL", { weekday: "short", day: "numeric", month: "short" }).replace(",", ""); } catch { return d; } };
 const listaHoyos = (hs) => (Array.isArray(hs) && hs.length ? `${hs.length === 1 ? "hoyo" : "hoyos"} ${[...hs].sort((a, b) => a - b).join(", ")}` : "");
 // Jugadores de una salida: los de origen más los que se sumaron, menos los que se bajaron. Cada "me sumo" o
@@ -2553,9 +2554,10 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const [aviso, setAviso] = useState(null);
   const [ocupado, setOcupado] = useState(false);
   const lista = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoy && jugadoresSalida(s).length > 0)
-    .sort((a, b) => (a.date + (a.creadoAt || "")).localeCompare(b.date + (b.creadoAt || "")));
+    .sort((a, b) => (a.date + (a.hora || "99:99") + (a.creadoAt || "")).localeCompare(b.date + (b.hora || "99:99") + (b.creadoAt || "")));
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
   const todos = players.map(p => p.name);
+  const inputHora = { ...S.input, display: "block", width: 150, boxSizing: "border-box", minHeight: 50, backgroundColor: "#fff", color: "#1f2937", textAlign: "left", fontSize: 18, WebkitAppearance: "none", appearance: "none" };
   const breves = (pids) => pids.map(pid => nombreBreve(nombre(pid), todos)).join(", ");
   // Por defecto, el sábado que viene (hoy mismo si es sábado); cualquier otro día se elige en el calendario
   const sabado = (() => {
@@ -2568,7 +2570,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   // La ronda es de cada jugador (uno puede ir por la fecha del mes y otro por una adicional) y se pone después de agendar
   const rondaDe = rondaSalida;
   const rondaCorta = (rn) => String(rn || "").split(" - ")[0].replace("Adicional", "Adic.");
-  const abrir = () => { const date = sabado || hoy; setAviso(null); setEditando(null); setForm({ date, amistoso: false, sel: yo ? [yo] : [] }); };
+  const abrir = () => { const date = sabado || hoy; setAviso(null); setEditando(null); setForm({ date, hora: "", amistoso: false, sel: yo ? [yo] : [] }); };
   const ejecutar = async (fn) => {
     if (ocupado) return;
     setOcupado(true); setAviso(null);
@@ -2576,7 +2578,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   };
   const publicar = () => ejecutar(async () => {
     const id = "sal" + Date.now();
-    await guardarSalida(id, { id, date: form.date, ...(form.amistoso ? { amistoso: true } : {}), playerIds: form.sel, creadoPor: yo || (isAdmin ? "admin" : ""), creadoAt: new Date().toISOString() });
+    await guardarSalida(id, { id, date: form.date, ...(horaCorta(form.hora) ? { hora: form.hora } : {}), ...(form.amistoso ? { amistoso: true } : {}), playerIds: form.sel, creadoPor: yo || (isAdmin ? "admin" : ""), creadoAt: new Date().toISOString() });
     setForm(null);
   });
   const sumarme = (s) => ejecutar(() => guardarSalida(`${s.id}/cambios/${yo}`, "in"));
@@ -2599,6 +2601,9 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d })); }} />
           <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 700, margin: "6px 0 2px" }}>{fechaLarga(form.date).replace(/^./, c => c.toUpperCase())}</div>
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
+          <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿A qué hora salen?</div>
+          <input type="time" aria-label="Hora de salida" value={form.hora || ""} style={inputHora} onChange={e => setForm(f => ({ ...f, hora: e.target.value }))} />
+          <div style={{ fontSize: 14.5, color: "#4b5563", margin: "4px 0 12px" }}>Si todavía no tienen hora, déjala en blanco: se puede poner después con «Editar».</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
             <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>{etiquetaCopa(form.date)}</button>
@@ -2628,11 +2633,11 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
         const dentro = !!yo && jug.includes(yo), cupos = Math.max(0, MAX_GRUPO - jug.length), cl = climaDe(s.date);
         const amist = salidaAmistosa(s);
         const conRonda = jug.filter(pid => rondaDe(s, pid)), puedeRondas = isAdmin || (!!yo && (jug.includes(yo) || s.creadoPor === yo));
-        const texto = `Copa Grosspi: ${amist ? "amistoso" : "salida"} el ${fechaCorta(s.date)}. Van: ${jug.map(nombre).join(", ")}. ${cupos > 0 ? (cupos === 1 ? "Queda 1 cupo." : `Quedan ${cupos} cupos.`) : "Completa."} https://grosspi.vercel.app`;
+        const texto = `Copa Grosspi: ${amist ? "amistoso" : "salida"} el ${fechaCorta(s.date)}${horaCorta(s.hora) ? ` a las ${horaCorta(s.hora)}` : ""}. Van: ${jug.map(nombre).join(", ")}. ${cupos > 0 ? (cupos === 1 ? "Queda 1 cupo." : `Quedan ${cupos} cupos.`) : "Completa."} https://grosspi.vercel.app`;
         return (
           <div key={s.id} style={{ padding: "10px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}
+              <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}{horaCorta(s.hora) ? <span style={{ fontWeight: 700, color: "#1f2933" }}>· {horaCorta(s.hora)}</span> : null}
                 <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#5b4a1c", backgroundColor: "#f4eedd", border: "1px solid #e0d3ae" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : etiquetaCopa(s.date)}</span></div>
               {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
             </div>
@@ -2645,6 +2650,9 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             {!amist && jug.length < MIN_GRUPO_VALIDO && <div style={{ fontSize: 14.5, color: "#7a5a06", fontWeight: 600 }}>{jug.length === MIN_GRUPO_VALIDO - 1 ? "Falta 1 jugador" : `Faltan ${MIN_GRUPO_VALIDO - jug.length} jugadores`}: la tarjeta vale con al menos {MIN_GRUPO_VALIDO}.</div>}
             {editando === s.id && puedeRondas && (
               <div style={{ marginTop: 8, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
+                <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Hora de salida</div>
+                <input type="time" aria-label="Hora de salida" defaultValue={s.hora || ""} disabled={ocupado} style={{ ...inputHora, marginBottom: 12 }}
+                  onChange={e => { const v = e.target.value; ejecutar(() => guardarSalida(`${s.id}/hora`, horaCorta(v) ? v : null)); }} />
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué van a jugar?</div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
                   <button aria-pressed={!amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(!amist ? chipOn : {}) }}
@@ -2974,6 +2982,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
       try { localStorage.removeItem(VIVO_BORRADOR_KEY); } catch {}
       setListo(`Tarjeta enviada: ${conJuego.length} ${conJuego.length === 1 ? "jugador" : "jugadores"}. El administrador la revisará.`);
       setB(null); bRef.current = null; setPaso("grupo"); setConfirmados({}); setPhoto(null);
+      tocado.current = true; setSel([]); setDeSalida(null); setFedIni({});
     } catch (e) { setAviso(errorGuardar(e)); }
     finally { setEnviando(false); }
   };
@@ -5626,7 +5635,15 @@ function StepRondas({
   );
 }
 
-function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, removePendingRequest, photoIndex, hcpData, enVivo, guardarVivo}) {
+// Pantalla "Cargar" del admin: además de cargar tarjetas, puede anotar la suya mientras juega (igual que un jugador)
+function CargarAdmin(props) {
+  const [vivo, setVivo] = useState(() => { const bv = lsGet(VIVO_BORRADOR_KEY, null); return !!(bv && bv.id); });
+  if (vivo) return <TarjetaEnVivo players={props.players} allRounds={props.allRounds || props.yearRounds} enVivo={props.enVivo} guardarVivo={props.guardarVivo}
+    enviarSolicitudes={props.enviarSolicitudes} hcpData={props.hcpData} salidas={props.salidas} volver={() => setVivo(false)} />;
+  return <ManualEntry {...props} onVivo={() => setVivo(true)} />;
+}
+
+function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, removePendingRequest, photoIndex, hcpData, enVivo, guardarVivo, onVivo}) {
   const [step, setStep] = useState(1);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [count, setCount] = useState(null);              // cuántos compitieron en Grosspi
@@ -5868,6 +5885,13 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
         <h1 style={S.title}>Cargar Ronda</h1>
         <p style={S.sub}>Paso a paso: cuántos compitieron, quiénes, qué ronda y los scores</p>
       </div>
+
+      {onVivo && step === 1 && !activeReqId && !activeVivoId && (
+        <div style={{ ...S.card, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 170px", fontSize: 15.5, color: "#374151" }}><b style={{ color: "#1f2933" }}>¿Vas a jugar tú?</b> Anota tu tarjeta hoyo a hoyo, igual que un jugador.</div>
+          <button style={{ ...S.btn, ...S.btnP }} onClick={onVivo}>Anotar mientras juego</button>
+        </div>
+      )}
 
       {saved && (
         <div style={{backgroundColor:"#f1f7f2",border:"1px solid #a9cdb5",borderRadius:10,padding:"12px 16px",marginBottom:16,textAlign:"center"}}>
