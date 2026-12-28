@@ -2490,9 +2490,16 @@ function unirseVivo(v, yo, pedir, guardarVivo, nombre) {
   return true;
 }
 // Botones para anotar en una tarjeta en juego: seguir, anotar lo mío, o anotar por todos
-function AccionesVivo({ v, yo, onAbrir }) {
+function AccionesVivo({ v, yo, onAbrir, completa }) {
   if (!yo || !(v.anotador === yo || v.playerIds.includes(yo) || anotadoresVivo(v).includes(yo))) return null;
   const llevo = v.playerIds.filter(pid => duenoVivo(v, pid) === yo);
+  // Están todos los hoyos: lo único que falta es el último paso (revisar y enviar al administrador)
+  if (completa) return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 15, color: "#1f2937", marginBottom: 6 }}>Falta el último paso: <b>revisar y enviar la tarjeta</b>. Mientras no se envíe, no cuenta.</div>
+      <button style={{ ...S.btn, ...S.btnP, width: "100%", whiteSpace: "normal" }} onClick={() => onAbrir(llevo.length ? [] : v.playerIds)}>Revisar y enviar la tarjeta</button>
+    </div>
+  );
   if (llevo.length) return <button style={{ ...S.btn, ...S.btnP, width: "100%", marginTop: 8 }} onClick={() => onAbrir([])}>Seguir anotando</button>;
   const juego = v.playerIds.includes(yo);
   return (
@@ -2504,6 +2511,7 @@ function AccionesVivo({ v, yo, onAbrir }) {
 }
 // En la base los hoyos sin jugar van como -1 (Firebase no guarda nulos dentro de una lista)
 const filaVivo = (row) => Array.from({ length: 18 }, (_, i) => { const v = row == null ? null : row[i]; return v == null || v === "" || Number(v) < 0 ? null : Number(v); });
+const vivoCompleta = (v) => !!(v && Array.isArray(v.playerIds) && v.playerIds.length && v.playerIds.every(pid => filaVivo(v.grid && v.grid[pid]).every(x => x !== null)));
 const filaParaDB = (row) => filaVivo(row).map(v => (v == null ? -1 : v));
 const horaCorta = (h) => (/^\d{1,2}:\d{2}$/.test(String(h || "")) ? String(h).replace(/^0/, "") : "");
 const fechaCorta = (d) => { try { return new Date(d + "T12:00:00").toLocaleDateString("es-CL", { weekday: "short", day: "numeric", month: "short" }).replace(",", ""); } catch { return d; } };
@@ -2534,6 +2542,28 @@ const MIN_GRUPO_VALIDO = 3; // reglamento: la tarjeta vale con al menos 3 jugado
 const rondaSalida = (s, pid) => (s && s.amistoso ? AMISTOSO : "");
 const salidaAmistosa = (s) => !!(s && s.amistoso);
 
+function SelectorHora({ valor, onCambio, disabled }) {
+  const ok = /^\d{1,2}:\d{2}$/.test(String(valor || ""));
+  const h = ok ? Number(String(valor).split(":")[0]) : null, mi = ok ? String(valor).split(":")[1] : "00";
+  const horas = []; for (let x = 6; x <= 19; x++) horas.push(x);
+  if (h != null && !horas.includes(h)) horas.push(h); // una hora ya guardada fuera del rango se muestra igual
+  const est = { ...S.input, width: "auto", minWidth: 104, minHeight: 50, fontSize: 18, fontWeight: 700, backgroundColor: "#fff", color: "#1f2937" };
+  const pon = (hh, mm) => onCambio(hh === "" || hh == null ? "" : `${String(hh).padStart(2, "0")}:${mm}`);
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <select aria-label="Hora de salida" disabled={disabled} value={h == null ? "" : String(h)} style={est} onChange={e => pon(e.target.value, mi)}>
+        <option value="">Sin hora</option>
+        {horas.map(x => <option key={x} value={x}>{x}</option>)}
+      </select>
+      <span style={{ fontSize: 20, fontWeight: 700, color: "#1f2933" }}>:</span>
+      <select aria-label="Minutos de la hora de salida" disabled={disabled || h == null} value={mi} style={{ ...est, minWidth: 84, opacity: h == null ? 0.5 : 1 }} onChange={e => pon(h, e.target.value)}>
+        {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0")).map(x => <option key={x} value={x}>{x}</option>)}
+      </select>
+      {h != null && <span style={{ fontSize: 15.5, fontWeight: 600, color: h >= 20 || h < 6 ? "#9b2c2c" : "#374151" }}>{h < 12 ? "de la mañana" : h === 12 ? "del mediodía" : h >= 20 ? "de la noche" : "de la tarde"}</span>}
+    </div>
+  );
+}
+
 function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }) {
   const yo = lsGet(YO_KEY, null);
   const hoy = hoyISO();
@@ -2557,7 +2587,6 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
     .sort((a, b) => (a.date + (a.hora || "99:99") + (a.creadoAt || "")).localeCompare(b.date + (b.hora || "99:99") + (b.creadoAt || "")));
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
   const todos = players.map(p => p.name);
-  const inputHora = { ...S.input, display: "block", width: 150, boxSizing: "border-box", minHeight: 50, backgroundColor: "#fff", color: "#1f2937", textAlign: "left", fontSize: 18, WebkitAppearance: "none", appearance: "none" };
   const breves = (pids) => pids.map(pid => nombreBreve(nombre(pid), todos)).join(", ");
   // Por defecto, el sábado que viene (hoy mismo si es sábado); cualquier otro día se elige en el calendario
   const sabado = (() => {
@@ -2602,8 +2631,8 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 700, margin: "6px 0 2px" }}>{fechaLarga(form.date).replace(/^./, c => c.toUpperCase())}</div>
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿A qué hora salen?</div>
-          <input type="time" aria-label="Hora de salida" value={form.hora || ""} style={inputHora} onChange={e => setForm(f => ({ ...f, hora: e.target.value }))} />
-          <div style={{ fontSize: 14.5, color: "#4b5563", margin: "4px 0 12px" }}>Si todavía no tienen hora, déjala en blanco: se puede poner después con «Editar».</div>
+          <SelectorHora valor={form.hora} onCambio={v => setForm(f => ({ ...f, hora: v }))} />
+          <div style={{ fontSize: 14.5, color: "#4b5563", margin: "4px 0 12px" }}>Si todavía no tienen hora, déjala en «Sin hora»: se puede poner después con «Editar».</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
             <button aria-pressed={!form.amistoso} style={{ ...S.chip, fontSize: 15.5, padding: "8px 14px", ...(!form.amistoso ? chipOn : {}) }} onClick={() => setForm(f => ({ ...f, amistoso: false }))}>{etiquetaCopa(form.date)}</button>
@@ -2651,8 +2680,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             {editando === s.id && puedeRondas && (
               <div style={{ marginTop: 8, padding: 12, borderRadius: 10, backgroundColor: "#f3f7f1", border: "1px solid #e1e8dd" }}>
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Hora de salida</div>
-                <input type="time" aria-label="Hora de salida" defaultValue={s.hora || ""} disabled={ocupado} style={{ ...inputHora, marginBottom: 12 }}
-                  onChange={e => { const v = e.target.value; ejecutar(() => guardarSalida(`${s.id}/hora`, horaCorta(v) ? v : null)); }} />
+                <div style={{ marginBottom: 12 }}><SelectorHora valor={s.hora} disabled={ocupado} onCambio={v => ejecutar(() => guardarSalida(`${s.id}/hora`, horaCorta(v) ? v : null))} /></div>
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>¿Qué van a jugar?</div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
                   <button aria-pressed={!amist} disabled={ocupado} style={{ ...S.chip, flex: 1, fontSize: 15.5, padding: "10px 8px", ...(!amist ? chipOn : {}) }}
@@ -2739,13 +2767,16 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
           {jugando.map((v, i) => {
             const filas = v.playerIds.map(pid => ({ pid, ...res(v, pid) }));
             const hoyo = Math.max(0, ...filas.map(x => x.jugados)), ver = abierta === v.id;
+            const completa = filas.length > 0 && filas.every(x => x.jugados === 18);
             const breve = (pid) => nombreBreve(nombre(pid), players.map(p => p.name));
             return (
               <div key={v.id} style={i ? { borderTop: "1px solid #eef0ec", marginTop: 8, paddingTop: 8 } : undefined}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      {v.date === hoy
+                      {completa && v.date === hoy
+                        ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#8a6508", flexShrink: 0 }} /> <span style={{ color: "#8a6508" }}>Ronda terminada · falta enviarla</span></>
+                        : v.date === hoy
                         ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#a8322d", flexShrink: 0 }} /> En juego ahora{hoyo ? ` · ${hoyo === 18 ? "terminando" : `hoyo ${hoyo}`}` : ""}</>
                         : <>Tarjeta del {fechaCorta(v.date)} sin enviar</>}
                     </div>
@@ -2755,10 +2786,10 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
                   </div>
                   <button style={{ ...S.link, whiteSpace: "nowrap" }} aria-expanded={ver} onClick={() => setAbierta(ver ? null : v.id)}>{ver ? "Ocultar" : "Ver tarjeta"}</button>
                 </div>
-                <AccionesVivo v={v} yo={yo} onAbrir={(pedir) => abrir(v, pedir)} />
+                <AccionesVivo v={v} yo={yo} completa={completa} onAbrir={(pedir) => abrir(v, pedir)} />
                 {ver && (
                   <div style={{ marginTop: 6 }}>
-                    <div style={{ fontSize: 14.5, color: "#4b5563" }}>{v.roundName ? `${v.roundName} · ` : ""}{v.date === hoy ? `${anotadoresVivo(v).length > 1 ? "Anotan" : "Anota"} ${juntar(anotadoresVivo(v).map(nombre))}. Aún no cuenta para el ranking.` : "Falta terminarla y enviarla al administrador."}</div>
+                    <div style={{ fontSize: 14.5, color: "#4b5563" }}>{v.roundName ? `${v.roundName} · ` : ""}{v.date === hoy ? (completa ? `Están los 18 hoyos de todos. Falta que ${juntar(anotadoresVivo(v).map(nombre))} toque «Terminar la ronda» y la envíe al administrador. Aún no cuenta para el ranking.` : `${anotadoresVivo(v).length > 1 ? "Anotan" : "Anota"} ${juntar(anotadoresVivo(v).map(nombre))}. Aún no cuenta para el ranking.`) : "Falta terminarla y enviarla al administrador."}</div>
                     {filas.map(({ pid, f, r, jugados }) => (
                       <div key={pid} style={{ padding: "8px 0", borderTop: "1px solid #eef0ec", marginTop: 8 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -5713,7 +5744,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
   };
 
   // Tarjetas en vivo de días anteriores que nadie envió: el admin puede cargar lo que quedó anotado
-  const vivoSinTerminar = Object.values(enVivo || {}).filter(v => v && v.id && v.estado === "jugando" && Array.isArray(v.playerIds) && v.date && v.date < hoyISO())
+  const vivoSinTerminar = Object.values(enVivo || {}).filter(v => v && v.id && v.estado === "jugando" && Array.isArray(v.playerIds) && v.date && (v.date < hoyISO() || vivoCompleta(v)))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
   const cargarVivo = (v) => {
     setDate(v.date);
