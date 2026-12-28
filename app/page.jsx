@@ -2387,6 +2387,13 @@ function IconoClima({ c, size = 30 }) {
   else if (t === "Lluvia" || t === "Llovizna" || t === "Tormenta") { d = <><path d="M7 16.5a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 17 7.6a4.5 4.5 0 0 1 .5 8.9z" />{gotas}</>; color = "#2f5f9e"; }
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>{d}</svg>;
 }
+// Una línea con el pronóstico de un día: estado, máxima, mínima y lluvia si importa
+function DetalleClima({ cl }) {
+  const n = (v) => (typeof v === "number" ? Math.round(v) : null);
+  const t = climaTexto(cl.c), mx = n(cl.mx), mn = n(cl.mn), ll = n(cl.ll);
+  const llueve = /Lluvia|Llovizna|Tormenta/.test(t);
+  return <span><b>{t}</b>{llueve && ll != null ? ` ${ll}%` : ""}{mx != null ? <> · máx <b>{mx}°</b></> : null}{mn != null ? ` · mín ${mn}°` : ""}{!llueve && ll != null && ll >= 20 ? ` · lluvia ${ll}%` : ""}</span>;
+}
 function usePronostico() {
   const [datos, setDatos] = useState(null);
   useEffect(() => {
@@ -2620,7 +2627,8 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   });
   const sumarme = (s) => ejecutar(() => guardarSalida(`${s.id}/cambios/${yo}`, "in"));
   const bajarme = (s) => ejecutar(() => (jugadoresSalida(s).filter(x => x !== yo).length ? guardarSalida(`${s.id}/cambios/${yo}`, "out") : guardarSalida(s.id, null)));
-  const climaDe = (date) => { const i = clima && Array.isArray(clima.time) ? clima.time.indexOf(date) : -1; return i < 0 ? null : { c: clima.weather_code?.[i], mx: clima.temperature_2m_max?.[i] }; };
+  const climaDe = (date) => { const i = clima && Array.isArray(clima.time) ? clima.time.indexOf(date) : -1; return i < 0 ? null : { c: clima.weather_code?.[i], mx: clima.temperature_2m_max?.[i], mn: clima.temperature_2m_min?.[i], ll: clima.precipitation_probability_max?.[i] }; };
+  const [climaAbierto, setClimaAbierto] = useState(null);
   const chipOn = { backgroundColor: "#1a472a", color: "#fff", borderColor: "#1a472a" };
   const btnChico = { ...S.btn, ...S.btnS, padding: "8px 14px", minHeight: 44, fontSize: 15.5 };
   const btnFila = { ...btnChico, flex: "1 1 auto", minWidth: 0, maxWidth: 170, padding: "8px 6px", textAlign: "center", justifyContent: "center", whiteSpace: "nowrap" };
@@ -2637,6 +2645,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             style={{ ...S.input, display: "block", width: "100%", boxSizing: "border-box", minHeight: 50, backgroundColor: "#fff", color: "#1f2937", textAlign: "left", WebkitAppearance: "none", appearance: "none" }}
             onChange={e => { const d = e.target.value; if (d && d >= hoy) setForm(f => ({ ...f, date: d })); }} />
           <div style={{ fontSize: 15.5, color: "#1a472a", fontWeight: 700, margin: "6px 0 2px" }}>{fechaLarga(form.date).replace(/^./, c => c.toUpperCase())}</div>
+          {climaDe(form.date) && <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 15, color: "#1f2937", margin: "2px 0" }}><IconoClima c={climaDe(form.date).c} size={22} /><span>Pronóstico: <DetalleClima cl={climaDe(form.date)} /></span></div>}
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿A qué hora salen?</div>
           <SelectorHora valor={form.hora} onCambio={v => setForm(f => ({ ...f, hora: v }))} />
@@ -2677,8 +2686,19 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1a2e1a", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{s.date === hoy ? "Hoy" : fechaCorta(s.date)}{horaCorta(s.hora) ? <span style={{ fontWeight: 700, color: "#1f2933" }}>· {horaCorta(s.hora)}</span> : null}
                 <span style={{ fontSize: 14.5, fontWeight: 700, borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap", ...(amist ? { color: "#5b4a1c", backgroundColor: "#f4eedd", border: "1px solid #e0d3ae" } : { color: "#1f4d30", backgroundColor: "#e6f0e7", border: "1px solid #c5dccb" }) }}>{amist ? "Amistoso" : etiquetaCopa(s.date)}</span></div>
-              {cl && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 15.5, color: "#374151", whiteSpace: "nowrap" }}><IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}</div>}
+              {cl && <button aria-expanded={climaAbierto === s.id} aria-label={`Pronóstico: ${climaTexto(cl.c)}${typeof cl.mx === "number" ? `, ${Math.round(cl.mx)} grados` : ""}. ${climaAbierto === s.id ? "Ocultar" : "Ver"} el detalle`}
+                onClick={() => setClimaAbierto(a => (a === s.id ? null : s.id))}
+                style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: "inherit", fontSize: 15.5, color: "#374151", whiteSpace: "nowrap", flexShrink: 0, minHeight: 40, padding: "4px 10px 4px 8px", borderRadius: 999, border: "1px solid #e6dcc6", backgroundColor: climaAbierto === s.id ? "#f7f3e9" : "#fff", cursor: "pointer" }}>
+                <IconoClima c={cl.c} size={22} />{typeof cl.mx === "number" ? `${Math.round(cl.mx)}°` : ""}
+                <span aria-hidden="true" style={{ fontSize: 18, fontWeight: 700, color: "#1a472a", lineHeight: 1, marginLeft: 3 }}>{climaAbierto === s.id ? "–" : "+"}</span>
+              </button>}
             </div>
+            {cl && climaAbierto === s.id && (
+              <div style={{ fontSize: 15, color: "#1f2937", backgroundColor: "#f7f3e9", border: "1px solid #e6dcc6", borderRadius: 8, padding: "6px 10px", margin: "6px 0 4px" }}>
+                Las Lomas, {s.date === hoy ? "hoy" : fechaCorta(s.date)}: <DetalleClima cl={cl} />
+                <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style={{ color: "#4b5563", fontSize: 14.5, marginLeft: 8, whiteSpace: "nowrap" }}>Open-Meteo</a>
+              </div>
+            )}
             <div style={{ fontSize: 15.5, color: "#1f2937", margin: "2px 0" }}>
               {jug.map((pid, i) => (
                 <span key={pid}>{i > 0 ? ", " : ""}{nombreBreve(nombre(pid), todos)}</span>
@@ -2715,7 +2735,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
       {!yo && !isAdmin && lista.length > 0 && <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 8 }}>Elige tu nombre en “Mi temporada” para poder sumarte.</div>}
       {lista.length > 2 && <button style={{ ...S.link, display: "block", width: "100%", minHeight: 44, marginTop: 6, textAlign: "center" }} aria-expanded={verTodas} onClick={() => setVerTodas(t => !t)}>{verTodas ? "Ver menos" : `Ver las ${lista.length} salidas`}</button>}
       {!form && <button style={{ ...S.btn, ...S.btnS, width: "100%", minHeight: 52, marginTop: 12, backgroundColor: "#fff", color: "#1a472a", border: "2px solid #1a472a", fontSize: 16.5, fontWeight: 700 }} onClick={abrir}>+ Agendar salida</button>}
-      {!form && <PronosticoFinde d={clima} dentro />}
+      {!form && !(verTodas ? lista : lista.slice(0, 2)).some(s => climaDe(s.date)) && <PronosticoFinde d={clima} dentro />}
     </div>
   );
 }
