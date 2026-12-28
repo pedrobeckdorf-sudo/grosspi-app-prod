@@ -2412,6 +2412,7 @@ function usePronostico() {
   return datos;
 }
 function PronosticoFinde({ d, dentro }) {
+  const [abierto, setAbierto] = useState(false);
   if (!d) return null;
   const hoy = (() => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date()); } catch { return d.time[0]; } })();
   const dias = d.time.map((f, i) => {
@@ -2421,11 +2422,16 @@ function PronosticoFinde({ d, dentro }) {
   const elegidos = [dias.find(x => x.dow === 6), dias.find(x => x.dow === 0)].filter(Boolean).sort((a, b) => (a.f < b.f ? -1 : 1));
   if (!elegidos.length) return null;
   const num = (v) => (typeof v === "number" ? Math.round(v) : null);
+  if (dentro && !abierto) return (
+    <div style={{ marginTop: 10, textAlign: "center" }}>
+      <button style={{ ...S.link, fontSize: 15 }} aria-expanded={false} onClick={() => setAbierto(true)}>Ver el pronóstico del fin de semana</button>
+    </div>
+  );
   return (
     <div style={dentro ? { marginTop: 12, paddingTop: 10, borderTop: "1px solid #e6ece3" } : { ...S.card, padding: "12px 14px" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
         <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 700 }}>{dentro ? "Pronóstico en Las Lomas" : "Las Lomas · pronóstico del fin de semana"}</div>
-        {dentro && <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style={{ fontSize: 14.5, color: "#4b5563" }}>Open-Meteo</a>}
+        {dentro && <button style={{ ...S.link, fontSize: 14.5 }} aria-expanded={true} onClick={() => setAbierto(false)}>Ocultar</button>}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${elegidos.length}, minmax(0, 1fr))`, gap: 8 }}>
         {elegidos.map(x => {
@@ -2442,7 +2448,7 @@ function PronosticoFinde({ d, dentro }) {
           );
         })}
       </div>
-      {!dentro && <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 6 }}>
+      {<div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 6 }}>
         Datos de <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style={{ color: "#1a472a" }}>Open-Meteo</a>
       </div>}
     </div>
@@ -2567,6 +2573,8 @@ function SelectorHora({ valor, onCambio, disabled }) {
 function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }) {
   const yo = lsGet(YO_KEY, null);
   const hoy = hoyISO();
+  const ahoraHM = (() => { const h = new Date(); return `${String(h.getHours()).padStart(2, "0")}:${String(h.getMinutes()).padStart(2, "0")}`; })();
+  const yaSalio = (s) => s.date === hoy && !!horaCorta(s.hora) && String(s.hora).padStart(5, "0") < ahoraHM; // hoy y ya pasó su hora
   const [form, setForm] = useState(null); // { date, sel }
   const [editando, setEditando] = useState(null); // id de la salida a la que se le están poniendo las rondas
   const [verTodas, setVerTodas] = useState(false);
@@ -2583,7 +2591,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   };
   const [aviso, setAviso] = useState(null);
   const [ocupado, setOcupado] = useState(false);
-  const lista = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoy && jugadoresSalida(s).length > 0)
+  const lista = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoy && !yaSalio(s) && jugadoresSalida(s).length > 0)
     .sort((a, b) => (a.date + (a.hora || "99:99") + (a.creadoAt || "")).localeCompare(b.date + (b.hora || "99:99") + (b.creadoAt || "")));
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
   const todos = players.map(p => p.name);
@@ -2632,6 +2640,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
           <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 12 }}>Toca la fecha para elegir otro día.</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿A qué hora salen?</div>
           <SelectorHora valor={form.hora} onCambio={v => setForm(f => ({ ...f, hora: v }))} />
+          {yaSalio(form) && <div role="alert" style={{ fontSize: 15, fontWeight: 600, color: "#8a6508", marginTop: 6 }}>Esa hora ya pasó hoy: la salida no se va a ver en la lista. Revisa el día o la hora.</div>}
           <div style={{ fontSize: 14.5, color: "#4b5563", margin: "4px 0 12px" }}>Si todavía no tienen hora, déjala en «Sin hora»: se puede poner después con «Editar».</div>
           <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>¿Qué van a jugar?</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
@@ -2711,9 +2720,9 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   );
 }
 
-// En Inicio: tarjetas que se están anotando hoy (las ven todos) y, para cada jugador, la confirmación
-// de su tarjeta cuando el que anotaba ya la envió.
-function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
+// En Inicio: tarjetas que se están anotando hoy (las ven todos) y, para el que no anotó lo suyo, el resultado
+// que le pusieron cuando la tarjeta ya se envió. No se le pide confirmar: sólo puede avisar de un error.
+function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe, isAdmin }) {
   const yo = lsGet(YO_KEY, null);
   const hoy = hoyISO();
   const [abierta, setAbierta] = useState(null);
@@ -2723,7 +2732,7 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
   const mia = (v) => !!yo && (v.anotador === yo || v.playerIds.includes(yo) || anotadoresVivo(v).includes(yo));
   // Las de hoy las ven todos; las de días anteriores que no se enviaron, sólo quienes las pueden terminar
   const jugando = todas.filter(v => v.estado === "jugando" && (v.date === hoy || mia(v)));
-  const porConfirmar = yo ? todas.filter(v => v.estado === "enviada" && v.playerIds.includes(yo) && !(v.confirm && v.confirm[yo]) && !(v.objeta && v.objeta[yo])) : [];
+  const porConfirmar = yo ? todas.filter(v => v.estado === "enviada" && v.playerIds.includes(yo) && duenoVivo(v, yo) !== yo) : [];
   if (!jugando.length && !porConfirmar.length) return null;
   const nombre = (pid) => players.find(p => p.id === pid)?.name || pid;
   const res = (v, pid) => { const f = filaVivo(v.grid && v.grid[pid]); const r = picadoResult(f, hcpDe ? conFed(hcpDe(pid, v.date), v.hcpFed && v.hcpFed[pid]) ?? 0 : 0); return { f, r, jugados: 18 - r.vacios }; };
@@ -2739,12 +2748,15 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
       {aviso && <div role="alert" style={{ ...S.card, backgroundColor: "#fef2f2", borderColor: "#e0b4ae", color: "#991b1b", fontWeight: 600, fontSize: 15.5 }}>{aviso}</div>}
       {porConfirmar.map(v => {
         const { r } = res(v, yo);
+        const avise = v.objeta && v.objeta[yo];
         return (
           <div key={v.id} style={{ ...S.card, borderLeft: "4px solid #b7791f", padding: "12px 14px" }}>
             <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600 }}>Tu tarjeta de {v.date === hoy ? "hoy" : fechaCorta(v.date)}{v.roundName ? ` · ${v.roundName}` : ""}</div>
             <div style={{ fontSize: 18, fontWeight: 800, color: "#1a2e1a", margin: "2px 0 2px" }}>{r.strokes} golpes · {r.net} puntos</div>
-            <div style={{ fontSize: 15.5, color: "#374151", marginBottom: 10 }}>La anotó {nombre(duenoVivo(v, yo))}. ¿Está bien?</div>
-            {objetando && objetando.id === v.id ? (
+            <div style={{ fontSize: 15.5, color: "#374151", marginBottom: avise ? 2 : 8 }}>La anotó {nombre(duenoVivo(v, yo))}. Falta que el administrador la cargue.</div>
+            {avise ? (
+              <div style={{ fontSize: 15.5, fontWeight: 600, color: "#9b2c2c" }}>Le avisaste al administrador de un error{listaHoyos(avise.hoyos) ? ` en ${listaHoyos(avise.hoyos)}` : ""}.</div>
+            ) : objetando && objetando.id === v.id ? (
               <div style={{ fontSize: 15.5, color: "#1f2937" }}>
                 <div style={{ fontWeight: 700 }}>¿En qué hoyo está el error? Toca uno o más.</div>
                 <SelectorHoyos sel={objetando.hoyos} onToggle={(h) => setObjetando(o => ({ ...o, hoyos: o.hoyos.includes(h) ? o.hoyos.filter(x => x !== h) : [...o.hoyos, h] }))} />
@@ -2754,9 +2766,9 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button style={{ ...S.btn, ...S.btnP, flex: "1 1 130px", minWidth: 0 }} onClick={() => marcar(v, "confirm")}>✓ Confirmar</button>
-                <button style={{ ...S.btn, ...S.btnS, flex: "1 1 130px", minWidth: 0 }} onClick={() => setObjetando({ id: v.id, hoyos: [] })}>Hay un error</button>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div style={{ flex: "1 1 150px", fontSize: 14.5, color: "#4b5563" }}>Si está bien, no tienes que hacer nada.</div>
+                <button style={{ ...S.btn, ...S.btnS, minHeight: 46 }} onClick={() => setObjetando({ id: v.id, hoyos: [] })}>Hay un error</button>
               </div>
             )}
           </div>
@@ -2774,8 +2786,8 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 14.5, color: "#374151", fontWeight: 600, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      {completa && v.date === hoy
-                        ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#8a6508", flexShrink: 0 }} /> <span style={{ color: "#8a6508" }}>Ronda terminada · falta enviarla</span></>
+                      {completa
+                        ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#8a6508", flexShrink: 0 }} /> <span style={{ color: "#8a6508" }}>{v.date === hoy ? "Ronda terminada" : `Ronda del ${fechaCorta(v.date)}`} · falta enviarla</span></>
                         : v.date === hoy
                         ? <><span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: "#a8322d", flexShrink: 0 }} /> En juego ahora{hoyo ? ` · ${hoyo === 18 ? "terminando" : `hoyo ${hoyo}`}` : ""}</>
                         : <>Tarjeta del {fechaCorta(v.date)} sin enviar</>}
@@ -2786,7 +2798,12 @@ function EnVivoInicio({ enVivo, players, guardarVivo, nav, hcpDe }) {
                   </div>
                   <button style={{ ...S.link, whiteSpace: "nowrap" }} aria-expanded={ver} onClick={() => setAbierta(ver ? null : v.id)}>{ver ? "Ocultar" : "Ver tarjeta"}</button>
                 </div>
-                <AccionesVivo v={v} yo={yo} completa={completa} onAbrir={(pedir) => abrir(v, pedir)} />
+                {isAdmin && completa ? (
+                  <div style={{ marginTop: 8 }}>
+                    <div style={{ fontSize: 15, color: "#1f2937", marginBottom: 6 }}>Están los 18 hoyos de todos y nadie la envió. Puedes revisarla y cargarla tú.</div>
+                    <button style={{ ...S.btn, ...S.btnP, width: "100%", whiteSpace: "normal" }} onClick={() => { VIVO_PARA_CARGAR = v.id; nav("manual"); }}>Revisar y cargar esta tarjeta</button>
+                  </div>
+                ) : <AccionesVivo v={v} yo={yo} completa={completa} onAbrir={(pedir) => abrir(v, pedir)} />}
                 {ver && (
                   <div style={{ marginTop: 6 }}>
                     <div style={{ fontSize: 14.5, color: "#4b5563" }}>{v.roundName ? `${v.roundName} · ` : ""}{v.date === hoy ? (completa ? `Están los 18 hoyos de todos. Falta que ${juntar(anotadoresVivo(v).map(nombre))} toque «Terminar la ronda» y la envíe al administrador. Aún no cuenta para el ranking.` : `${anotadoresVivo(v).length > 1 ? "Anotan" : "Anota"} ${juntar(anotadoresVivo(v).map(nombre))}. Aún no cuenta para el ranking.`) : "Falta terminarla y enviarla al administrador."}</div>
@@ -2827,7 +2844,6 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   const [sel, setSel] = useState(yo ? [yo] : []);
   const [deSalida, setDeSalida] = useState(null); // id de la salida agendada de la que viene el grupo marcado
   const tocado = useRef(false); // el usuario ya cambió el grupo a mano: no se le vuelve a sugerir encima
-  const [confirmados, setConfirmados] = useState({});
   const [photo, setPhoto] = useState(null);
   const [sync, setSync] = useState("ok"); // ok | subiendo | pendiente
   const [enviando, setEnviando] = useState(false);
@@ -2848,6 +2864,9 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   const fedTarjeta = b && b.hcpFed;
   const hcpDe = useCallback((pid) => conFed(hcpApp(pid), fedTarjeta && fedTarjeta[pid]), [hcpApp, fedTarjeta]);
   const pideFed = yr >= HCP_2027_DESDE;
+  // Reglamento 2027, Art. 13: la tarjeta firmada es el medio de verificación, también al anotar en vivo.
+  // El Abierto de Verano es de prueba: ahí la foto sigue siendo opcional.
+  const fotoObligatoria = yr >= HCP_2027_DESDE && !esVerano(yr);
   const [fedIni, setFedIni] = useState({});
   const sug = useMemo(() => sugerirRondas({ date: hoy, selected: sel, roundsAnio, nombres: nombresAnio }), [hoy, sel, roundsAnio, nombresAnio]);
   const [rondaManual, setRondaManual] = useState("");
@@ -2941,6 +2960,14 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
   const vacios = (pid) => filaDe(pid).map((v, i) => (v === null ? i + 1 : 0)).filter(Boolean);
   const conJuego = b ? b.sel.filter(pid => vacios(pid).length < 18) : [];
   const completas = b ? b.sel.every(pid => vacios(pid).length === 0) : false;
+  // Al completarse el último hoyo, pasa solo al paso de enviar (una vez: si vuelven a corregir, no salta de nuevo)
+  const eraCompleta = useRef(null);
+  const idTarjeta = b ? b.id : null;
+  useEffect(() => {
+    if (!idTarjeta) { eraCompleta.current = null; return; }
+    if (eraCompleta.current === false && completas && paso === "anotar") { setPaso("cierre"); try { window.scrollTo(0, 0); } catch {} }
+    eraCompleta.current = completas;
+  }, [completas, paso, idTarjeta]);
   const faltanHoyos = b ? b.sel.reduce((a, pid) => a + vacios(pid).length, 0) : 0;
   const faltanMias = mias.reduce((a, pid) => a + vacios(pid).length, 0);
   const variosAnotan = b ? b.sel.some(pid => duenoDe(pid) !== soy) : false;
@@ -2982,6 +3009,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
 
   const enviar = async () => {
     if (!b || !conJuego.length || enviando) return;
+    if (fotoObligatoria && !photo) { setAviso("Falta la foto de la tarjeta. Sácale la foto y después toca Enviar al administrador."); try { window.scrollTo(0, 0); } catch {} return; }
     if (!completas && !confirm("Hay hoyos sin anotar. Se envían sin puntos y el administrador verá la tarjeta como incompleta. ¿Enviar igual?")) return;
     setEnviando(true); setAviso(null);
     try {
@@ -3007,12 +3035,11 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
       }
       await enviarSolicitudes(entradas);
       const campos = { estado: "enviada", reqIds, updatedAt: ahora, playerIds: conJuego, roundName: b.baseRound, date: b.date, anotador: b.anotador || "", id: b.id };
-      // El que anotó lo suyo ya dio su resultado: queda confirmado sin otro paso
-      conJuego.forEach(pid => { if (mias.includes(pid)) campos[`grid/${pid}`] = filaParaDB(b.grid[pid]); if (confirmados[pid] || duenoDe(pid) === pid) campos[`confirm/${pid}`] = ahora; });
+      conJuego.forEach(pid => { if (mias.includes(pid)) campos[`grid/${pid}`] = filaParaDB(b.grid[pid]); });
       await guardarVivo(b.id, campos);
       try { localStorage.removeItem(VIVO_BORRADOR_KEY); } catch {}
       setListo(`Tarjeta enviada: ${conJuego.length} ${conJuego.length === 1 ? "jugador" : "jugadores"}. El administrador la revisará.`);
-      setB(null); bRef.current = null; setPaso("grupo"); setConfirmados({}); setPhoto(null);
+      setB(null); bRef.current = null; setPaso("grupo"); setPhoto(null);
       tocado.current = true; setSel([]); setDeSalida(null); setFedIni({});
     } catch (e) { setAviso(errorGuardar(e)); }
     finally { setEnviando(false); }
@@ -3025,7 +3052,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
     <div style={S.view}>
       <div style={S.hdr}>
         <h1 style={S.title}>Anotar mientras juego</h1>
-        <p style={S.sub}>{paso === "grupo" ? "Uno anota por todos, o cada uno anota lo suyo en su teléfono. El resto lo ve en Inicio." : paso === "anotar" ? "Un toque por hoyo. Puedes cerrar la app: lo anotado no se pierde." : "Cada jugador revisa y confirma su resultado."}</p>
+        <p style={S.sub}>{paso === "grupo" ? "Uno anota por todos, o cada uno anota lo suyo en su teléfono. El resto lo ve en Inicio." : paso === "anotar" ? "Un toque por hoyo. Puedes cerrar la app: lo anotado no se pierde." : "Revisen los resultados y envíen la tarjeta."}</p>
       </div>
       {listo && <div style={{ backgroundColor: "#f1f7f2", border: "1px solid #a9cdb5", borderRadius: 10, padding: "14px 18px", marginBottom: 16, textAlign: "center", color: "#065f46", fontWeight: 700, fontSize: 17 }}>✅ {listo}</div>}
       {aviso && <div role="alert" style={{ backgroundColor: "#fef2f2", border: "1px solid #e0b4ae", borderRadius: 10, padding: "11px 16px", marginBottom: 12, color: "#991b1b", fontWeight: 600, fontSize: 15.5 }}>{aviso}</div>}
@@ -3168,8 +3195,23 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
       {paso === "cierre" && b && (
         <>
           <div style={S.card}>
-            <h2 style={S.cardTitle}>Revisen y confirmen</h2>
-            <div style={{ fontSize: 15.5, color: "#374151", marginBottom: 6 }}>Pásale el teléfono a cada jugador para que toque “Confirmar”. El que no esté puede hacerlo después desde su propio teléfono, en Inicio. El que anotó lo suyo ya está confirmado.</div>
+            <h2 style={S.cardTitle}>Último paso: enviar la tarjeta</h2>
+            {fotoObligatoria && !photo ? (
+              <>
+                <div style={{ fontSize: 15.5, color: "#374151", marginBottom: 8 }}>Revisen los resultados. Primero va la <b>foto de la tarjeta firmada por dos jugadores</b>; después se envía. Mientras no se envíe, la tarjeta <b>no cuenta</b>.</div>
+                <label style={{ ...S.btn, ...S.btnP, display: "flex", alignItems: "center", justifyContent: "center", width: "100%", minHeight: 54, fontSize: 18, marginBottom: 6, cursor: "pointer", boxSizing: "border-box" }}>
+                  Sacar la foto de la tarjeta
+                  <input type="file" accept="image/*" style={{ display: "none" }} onChange={async e => { const f = e.target.files[0]; if (f && f.type && f.type.startsWith("image/")) { setPhoto(await compressPhoto(f)); setAviso(null); } }} />
+                </label>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 15.5, color: "#374151", marginBottom: 8 }}>Revisen los resultados y toca <b>Enviar al administrador</b>. Mientras no se envíe, la tarjeta <b>no cuenta</b>.</div>
+                <button disabled={enviando} style={{ ...S.btn, ...S.btnP, width: "100%", minHeight: 54, fontSize: 18, marginBottom: 6 }} onClick={enviar}>{enviando ? "Enviando…" : "Enviar al administrador"}</button>
+                {fotoObligatoria ? <div style={{ fontSize: 14.5, color: "#1f6f43", fontWeight: 600, marginBottom: 6 }}>La foto ya está puesta.</div>
+                  : <div style={{ fontSize: 14.5, color: "#4b5563", marginBottom: 6 }}>Si tienen la foto de la tarjeta, agréguenla más abajo antes de enviar.</div>}
+              </>
+            )}
             {!completas && (
               <div role="alert" style={{ padding: "10px 12px", borderRadius: 8, backgroundColor: "#fbf7ea", border: "1px solid #d9c48f", fontSize: 15.5, color: "#1f2937", margin: "6px 0" }}>
                 <b>Hay hoyos sin anotar.</b> Si se envía así, esos hoyos van sin puntos y el administrador verá la tarjeta como incompleta.
@@ -3179,7 +3221,7 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
               </div>
             )}
             {conJuego.map(pid => {
-              const r = picadoResult(filaDe(pid), hcpDe(pid) ?? 0), ok = !!confirmados[pid], suyo = duenoDe(pid) === pid;
+              const r = picadoResult(filaDe(pid), hcpDe(pid) ?? 0), suyo = duenoDe(pid) === pid;
               return (
                 <div key={pid} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 0", borderTop: "1px solid #eef0ec" }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -3187,14 +3229,13 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
                     <div style={{ fontSize: 15.5, color: "#1f2937" }}>{r.ida} + {r.vuelta} = <b>{r.strokes}</b> golpes · <b style={{ color: "#1f2933" }}>{r.net} pts</b></div>
                     <div style={{ fontSize: 14.5, color: "#4b5563" }}>{roundOf(pid)}</div>
                   </div>
-                  {suyo ? <div style={{ fontSize: 14.5, fontWeight: 700, color: "#1f6f43", textAlign: "right" }}>✓ Anotó lo suyo</div>
-                    : <button aria-pressed={ok} style={{ ...S.btn, ...(ok ? S.btnP : S.btnS), padding: "8px 14px", minHeight: 46 }} onClick={() => setConfirmados(c => ({ ...c, [pid]: !ok }))}>{ok ? "✓ Confirmado" : "Confirmar"}</button>}
+                  {suyo && soy !== pid && <div style={{ fontSize: 14.5, fontWeight: 700, color: "#1f6f43", textAlign: "right" }}>Anotó lo suyo</div>}
                 </div>
               );
             })}
           </div>
           <div style={S.card}>
-            <h2 style={S.cardTitle}>Foto de la tarjeta <span style={{ fontWeight: 600, fontSize: 14.5, color: "#4b5563" }}>· opcional, recomendada</span></h2>
+            <h2 style={S.cardTitle}>Foto de la tarjeta <span style={{ fontWeight: 600, fontSize: 14.5, color: "#4b5563" }}>{fotoObligatoria ? "· necesaria para enviar" : "· opcional, recomendada"}</span></h2>
             {photo ? (
               <div style={{ textAlign: "center" }}>
                 <img src={photo} alt="Tarjeta" style={{ maxWidth: "100%", maxHeight: 260, borderRadius: 10, border: "1px solid #e5e7eb" }} />
@@ -3203,10 +3244,10 @@ function TarjetaEnVivo({ players, allRounds, enVivo, guardarVivo, enviarSolicitu
             ) : (
               <label style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "16px 12px", borderRadius: 10, border: "2px dashed #a9cdb5", backgroundColor: "#f1f7f2", cursor: "pointer", fontSize: 16, fontWeight: 600, color: "#1a472a" }}>
                 Sacar o elegir una foto
-                <input type="file" accept="image/*" style={{ display: "none" }} onChange={async e => { const f = e.target.files[0]; if (f && f.type && f.type.startsWith("image/")) setPhoto(await compressPhoto(f)); }} />
+                <input type="file" accept="image/*" style={{ display: "none" }} onChange={async e => { const f = e.target.files[0]; if (f && f.type && f.type.startsWith("image/")) { setPhoto(await compressPhoto(f)); setAviso(null); } }} />
               </label>
             )}
-            <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 8 }}>Si falta la confirmación de alguien, la foto le sirve de respaldo al administrador.</div>
+            <div style={{ fontSize: 14.5, color: "#4b5563", marginTop: 8 }}>{fotoObligatoria ? "El reglamento pide la tarjeta firmada por dos jugadores: es lo que revisa el administrador." : "La foto es el respaldo del administrador si hay alguna duda."}</div>
           </div>
           <StepNav onBack={() => setPaso("anotar")} onNext={enviar} nextDisabled={enviando} nextLabel={enviando ? "Enviando…" : "Enviar al administrador"} />
         </>
@@ -3280,7 +3321,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       {isAdmin && saveTemporada && <AjusteFechasVerano temporadas={temporadas} saveTemporada={saveTemporada} enInicio />}
       <Novedades rounds={rounds} rankings={rankings} movimiento={movimiento} nav={nav} />
       {isAdmin && <ObjecionesAdmin objeciones={objeciones} players={players} rounds={allRounds || rounds} nav={nav} />}
-      <EnVivoInicio enVivo={enVivo} players={players} guardarVivo={guardarVivo} nav={nav} hcpDe={hcpVivo} />
+      <EnVivoInicio enVivo={enVivo} players={players} guardarVivo={guardarVivo} nav={nav} hcpDe={hcpVivo} isAdmin={isAdmin} />
 
       <MiTemporada rankings={rankings} year={year} players={players} nav={nav} isAdmin={isAdmin} hcpData={hcp2026} pendingIndex={pendingIndex} rounds={rounds} />
       <FechaEnCurso year={year} rounds={rounds} players={players} nav={nav} />
@@ -5667,8 +5708,9 @@ function StepRondas({
 }
 
 // Pantalla "Cargar" del admin: además de cargar tarjetas, puede anotar la suya mientras juega (igual que un jugador)
+let VIVO_PARA_CARGAR = null; // id de la tarjeta en vivo que el admin eligió en Inicio para revisar y cargar
 function CargarAdmin(props) {
-  const [vivo, setVivo] = useState(() => { const bv = lsGet(VIVO_BORRADOR_KEY, null); return !!(bv && bv.id); });
+  const [vivo, setVivo] = useState(() => { if (VIVO_PARA_CARGAR) return false; const bv = lsGet(VIVO_BORRADOR_KEY, null); return !!(bv && bv.id); });
   if (vivo) return <TarjetaEnVivo players={props.players} allRounds={props.allRounds || props.yearRounds} enVivo={props.enVivo} guardarVivo={props.guardarVivo}
     enviarSolicitudes={props.enviarSolicitudes} hcpData={props.hcpData} salidas={props.salidas} volver={() => setVivo(false)} />;
   return <ManualEntry {...props} onVivo={() => setVivo(true)} />;
@@ -5762,6 +5804,12 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
     setStep(3);
     window.scrollTo(0, 0);
   };
+  useEffect(() => {
+    if (!VIVO_PARA_CARGAR) return;
+    const v = enVivo && enVivo[VIVO_PARA_CARGAR];
+    VIVO_PARA_CARGAR = null;
+    if (v && Array.isArray(v.playerIds)) cargarVivo(v);
+  }, []);
   const descartarVivo = (v) => {
     if (!confirm("¿Descartar esta tarjeta en vivo sin terminar? Se borra lo anotado.")) return;
     if (activeVivoId === v.id) setActiveVivoId(null);
@@ -5977,11 +6025,10 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
                       const v = (enVivo || {})[req.vivoId] || {};
                       const pids = (req.playerIds && req.playerIds.length) ? req.playerIds : [req.playerId];
                       const nom = (pid) => players.find(p => p.id === pid)?.name || pid;
-                      const ok = pids.filter(pid => v.confirm && v.confirm[pid]), mal = pids.filter(pid => v.objeta && v.objeta[pid]);
+                      const mal = pids.filter(pid => v.objeta && v.objeta[pid]);
                       return (
                         <div style={{ fontSize: 14.5, marginTop: 4, color: "#374151" }}>
-                          <b>Anotada en vivo</b>{req.photo ? "" : " · sin foto"} · confirmaron {ok.length} de {pids.length}
-                          {ok.length > 0 && ok.length < pids.length ? ` (falta ${pids.filter(pid => !ok.includes(pid)).map(nom).join(", ")})` : ""}
+                          <b>Anotada en vivo</b>{req.photo ? " · con foto" : " · sin foto"}
                           {mal.length > 0 && <div style={{ color: "#9b2c2c", fontWeight: 700 }}>Dice que hay un error: {mal.map(pid => `${nom(pid)}${listaHoyos(v.objeta[pid] && v.objeta[pid].hoyos) ? ` (${listaHoyos(v.objeta[pid].hoyos)})` : ""}`).join(" · ")}</div>}
                           {req.incompleta && Object.keys(req.incompleta).length > 0 && <div style={{ color: "#8a6508", fontWeight: 700 }}>Incompleta: {Object.entries(req.incompleta).map(([pid, hs]) => `${nom(pid)} (${listaHoyos(hs)})`).join(" · ")}</div>}
                         </div>
