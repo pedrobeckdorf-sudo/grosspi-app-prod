@@ -626,6 +626,41 @@ function LoginScreen({ onLogin }) {
   );
 }
 
+// ======== ¿QUIÉN ERES? ========
+// Obligatoria para los jugadores mientras el teléfono no tenga un nombre elegido (`forzada`); también es la
+// pantalla para cambiarlo. Se elige en una lista desplegable y se entra con el botón.
+function QuienEres({ players, actual, onElegir, onVolver, forzada }) {
+  const [sel, setSel] = useState(actual && players.some(p => p.id === actual) ? actual : "");
+  const lista = useMemo(() => [...players].sort((a, b) => a.name.localeCompare(b.name, "es")), [players]);
+  const grande = { width: "100%", minHeight: 58, borderRadius: 12, fontSize: 18, fontWeight: 700, fontFamily: "inherit", padding: "12px 16px", boxSizing: "border-box" };
+  const cuerpo = (
+    <div style={{ maxWidth: 340, margin: forzada ? "8vh auto 0" : "12px auto 0", textAlign: "center" }}>
+      {forzada && <img src={LOGO_SRC} alt="Grosspi" style={{ display: "block", width: 110, borderRadius: 14, margin: "0 auto 20px", boxShadow: "0 4px 16px rgba(0,0,0,0.12)" }} />}
+      <h1 style={{ fontSize: 28, fontWeight: 800, color: "#1a472a", margin: "0 0 6px" }}>¿Quién eres?</h1>
+      <p style={{ fontSize: 16, color: "#374151", margin: "0 0 22px" }}>{forzada ? "Se elige una sola vez en este teléfono." : "Elige tu nombre en la lista."}</p>
+      <div style={{ position: "relative", marginBottom: 14 }}>
+        <select aria-label="Elige tu nombre" value={sel} onChange={e => setSel(e.target.value)}
+          style={{ ...grande, display: "block", border: "2px solid #1a472a", backgroundColor: "#fff", color: sel ? "#1a2e1a" : "#4b5563", paddingRight: 46, cursor: "pointer", WebkitAppearance: "none", appearance: "none", textOverflow: "ellipsis" }}>
+          <option value="" disabled>Elige tu nombre</option>
+          {lista.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1a472a" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ position: "absolute", right: 14, top: "50%", marginTop: -12, pointerEvents: "none" }}><path d="M6 9.5l6 6 6-6" /></svg>
+      </div>
+      <button disabled={!sel} onClick={() => onElegir(sel)}
+        style={{ ...grande, border: "none", backgroundColor: sel ? "#1a472a" : "#d5dcd3", color: sel ? "#fff" : "#4b5563", cursor: sel ? "pointer" : "default" }}>{forzada ? "Entrar" : "Guardar"}</button>
+      {onVolver && <button style={{ ...grande, minHeight: 50, marginTop: 10, border: "none", backgroundColor: "transparent", color: "#374151", fontSize: 16, fontWeight: 600, cursor: "pointer" }} onClick={onVolver}>← Volver</button>}
+    </div>
+  );
+  if (!forzada) return <div style={S.view}><div style={{ maxWidth: 560, margin: "0 auto" }}>{cuerpo}</div></div>;
+  return (
+    <div style={{ minHeight: "100vh", backgroundColor: "#f5f7f3", fontFamily: "'DM Sans','Segoe UI',system-ui,sans-serif", padding: "max(20px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom))", boxSizing: "border-box" }}>
+      <div className="contenido"><div style={{ maxWidth: 560, margin: "0 auto" }}>
+        {cuerpo}
+      </div></div>
+    </div>
+  );
+}
+
 // "2026-03-21" se interpreta como medianoche UTC: en Chile se mostraría el día anterior.
 // Para mostrar fechas (no para calcular) se fija a mediodía local.
 function fechaLocal(d) {
@@ -750,6 +785,9 @@ export default function App() {
   const yearInit = useRef(false);
 
   const isAdmin = role === "admin";
+  const [yo, setYoApp] = useState(null); // jugador de este teléfono
+  const [jugListos, setJugListos] = useState(false); // la lista de jugadores ya llegó de la base
+  const elegirYo = (id) => { setYoApp(id); lsSet(YO_KEY, id); try { window.scrollTo(0, 0); } catch {} };
 
   const handleLogin = (r) => {
     setRole(r);
@@ -767,6 +805,7 @@ export default function App() {
     // Role from localStorage (device-local)
     const savedRole = lsGet(LS.role, null);
     if (savedRole) setRole(savedRole);
+    setYoApp(lsGet(YO_KEY, null));
 
     // Subscribe to Firebase realtime updates
     let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp, unsubPend, unsubCuotas, unsubSalidas, unsubVivo, unsubObj;
@@ -790,7 +829,7 @@ export default function App() {
             setPlayers(val);
           }
         }
-        if (firstPlayers) firstPlayers = false;
+        if (firstPlayers) { firstPlayers = false; setJugListos(true); }
       });
       unsubRounds = await fbSubscribe(DB.rounds, (val) => {
         if (val) { setRounds(val); roundsRef.current = val; }
@@ -1193,6 +1232,8 @@ export default function App() {
   );
 
   if (!role) return <LoginScreen onLogin={handleLogin} />;
+  // Un jugador no entra sin decir quién es. Un nombre guardado sólo se descarta si la lista real ya llegó y no está.
+  if (!isAdmin && (!yo || (jugListos && !players.some(p => p.id === yo)))) return <QuienEres players={players} forzada onElegir={elegirYo} onVolver={handleLogout} />;
 
   const navItems = [
     {id:"dashboard",icon:"inicio",label:"Inicio"},
@@ -1211,7 +1252,7 @@ export default function App() {
   // Celular: en las pestañas se ve la marca; en el resto, un único botón "Volver"
   const enRaiz = TABS_RAIZ.includes(view);
   // El año de arriba no aplica donde la pantalla trae su propio filtro o no depende de la temporada
-  const sinAnio = ["mas", "manual", "stats", "picado", "settings"].includes(view);
+  const sinAnio = ["mas", "quien", "manual", "stats", "picado", "settings"].includes(view);
   const volver = () => { if (window.history.length > 1) window.history.back(); else nav(raiz); };
 
   return (
@@ -1333,7 +1374,8 @@ export default function App() {
         {view==="manual" && isAdmin && <CargarAdmin salidas={salidas} enviarSolicitudes={enviarSolicitudes} players={players} allRounds={rounds} yearRounds={yearRounds} saveRounds={saveRounds} nav={nav} pending={pending} removePendingRequest={removePendingRequest} photoIndex={photoIndex} hcpData={hcpYear} enVivo={enVivo} guardarVivo={guardarVivo} />}
         {view==="manual" && !isAdmin && <PlayerPhotoUpload salidas={salidas} players={players} addPendingRequest={addPendingRequest} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={pendingIndex}
           enVivo={enVivo} guardarVivo={guardarVivo} hcpData={hcpYear} enviarSolicitudes={enviarSolicitudes} />}
-        {view==="mas" && <MasView nav={nav} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
+        {view==="quien" && <QuienEres players={players} actual={yo} onElegir={(id) => { elegirYo(id); volver(); }} />}
+        {view==="mas" && <MasView nav={nav} yoNombre={players.find(p => p.id === yo)?.name} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
         {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
         {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} year={year} temporada={temporadas[year]} />}
         {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} temporadas={temporadas} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio} />}
@@ -1404,7 +1446,7 @@ const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "setting
 const raizDe = (v, actual) => TABS_RAIZ.includes(v) ? v : SUB_MAS.includes(v) ? "mas" : actual;
 
 // "Más": pantalla completa con filas grandes (antes era un panel lateral)
-function MasView({ nav, isAdmin, letra, setLetra, onLogout, resumen }) {
+function MasView({ nav, yoNombre, isAdmin, letra, setLetra, onLogout, resumen }) {
   const filas = [
     ["picado", "picado", "Copa del Picado", "El torneo de fin de año"],
     ["players", "jugadores", "Jugadores", "Lista alfabética y ficha de cada uno"],
@@ -1443,6 +1485,13 @@ function MasView({ nav, isAdmin, letra, setLetra, onLogout, resumen }) {
           ))}
         </div>
       </div>
+      {yoNombre && <div style={{ ...S.card, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 14.5, color: "#4b5563" }}>En este teléfono eres</div>
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{yoNombre}</div>
+        </div>
+        <button style={{ ...S.btn, ...S.btnS, fontSize: 16 }} onClick={() => nav("quien")}>Cambiar</button>
+      </div>}
       <div style={{ ...S.card, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div>
           <div style={{ fontSize: 14.5, color: "#4b5563" }}>Entraste como</div>
@@ -2149,19 +2198,14 @@ function RankingView({ rankings, nav, year, hcpData, movimiento, rounds }) {
 
 // Mi temporada: la pantalla del jugador. Se elige el nombre una vez y queda en el teléfono.
 function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIndex, rounds }) {
-  const [yo, setYoState] = useState(() => lsGet(YO_KEY, null));
-  const setYo = (v) => { setYoState(v); lsSet(YO_KEY, v); };
-  const [cambiando, setCambiando] = useState(false);
+  const yo = lsGet(YO_KEY, null);
 
-  if (!yo || cambiando || !players.some(p => p.id === yo)) {
+  // Sólo el administrador puede llegar aquí sin nombre: a los jugadores se les pide al entrar
+  if (!yo || !players.some(p => p.id === yo)) {
     return (
       <div style={{ ...S.card, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-        <div style={{ flex: "1 1 200px", fontSize: 13 }}><b>¿Quién eres?</b> Elige tu nombre para ver tu temporada al abrir la app.</div>
-        <select style={{ ...S.input, maxWidth: 240 }} value="" onChange={e => { if (e.target.value) { setYo(e.target.value); setCambiando(false); } }}>
-          <option value="">Elegir jugador…</option>
-          {[...players].sort((a, b) => a.name.localeCompare(b.name, "es")).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        {cambiando && <button style={S.link} onClick={() => setCambiando(false)}>Cancelar</button>}
+        <div style={{ flex: "1 1 180px", fontSize: 15.5 }}><b>¿También juegas?</b> Elige tu nombre para ver tu temporada.</div>
+        <button style={{ ...S.btn, ...S.btnS }} onClick={() => nav("quien")}>Elegir mi nombre</button>
       </div>
     );
   }
@@ -2193,7 +2237,7 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
           <div style={{ fontSize: 19, fontWeight: 800, color: "#0f1f0f", lineHeight: 1.2 }}>{nombre}</div>
           <div style={{ fontSize: 13, color: "#374151", fontWeight: 600 }}>{esVerano(year) ? "Mi Abierto de Verano" : `Mi temporada ${year}`}{cerrada ? (esVerano(year) ? " · terminado" : " · cerrada") : ""}</div>
         </div>
-        <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => setCambiando(true)}>Cambiar</button>
+        <button style={{ ...S.link, fontSize: 13, padding: "4px 0 4px 8px", minHeight: 40, whiteSpace: "nowrap" }} onClick={() => nav("quien")}>Cambiar</button>
       </div>
       <div style={{ display: "flex", marginBottom: 6 }}><EstadoMiTarjeta yo={yo} pendingIndex={pendingIndex} rounds={rounds} puntos={me.netByMonth} /></div>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "10px 32px" }}>
