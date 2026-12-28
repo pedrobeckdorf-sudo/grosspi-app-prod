@@ -2185,10 +2185,11 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
   const quedan = Math.max(0, rondasAnio(year).length - jugados);
   const finTemp = temporadaDe(year)?.fin || (year === 2026 ? "2026-12-07" : `${year}-12-31`);
   const cerrada = new Date().toISOString().slice(0, 10) > finTemp;
-  // Un lugar por fecha mientras la temporada sigue abierta; cerrada, sólo las jugadas
-  const lugares = cerrada ? entradas
-    : [...new Set([...rondasAnio(year).filter(rn => !/^adic/i.test(rn)), ...entradas.map(([rn]) => rn)])]
-      .sort((a, b) => ordenRonda(a) - ordenRonda(b)).map(rn => [rn, (me.netByMonth || {})[rn] ?? null]);
+  const conBarras = entradas.length > 6;
+  const minimo = jugados >= n ? Math.min(...me.best7Net) : null;
+  const frase = cerrada || !jugados ? null
+    : minimo != null ? <>Para sumar necesitas <b>{minimo + 1} o más</b></>
+    : <>{n - jugados === 1 ? "Falta" : "Faltan"} <b>{n - jugados}</b> para completar las {n}</>;
   const datos = [
     ["HCP", me.currentHcp ?? hcpData?.[yo]?.inicial ?? me.handicap ?? "—", ""],
     ["Tarjetas", jugados, ""],
@@ -2223,27 +2224,28 @@ function MiTemporada({ rankings, year, players, nav, isAdmin, hcpData, pendingIn
             ))}
           </div>
         </div>
-        {/* Puntos por ronda: barras bajas */}
-        {entradas.length > 0 && (
+        {/* Puntos por ronda: barras bajas si son muchas */}
+        {conBarras && (
           <div style={{ flex: "1 1 300px", minWidth: 0, maxWidth: 560 }}>
-            <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 36 }}>
-              {lugares.map(([rn, v]) => {
-                if (v == null) return <div key={rn} title={`${rn}: sin jugar`} style={{ flex: "1 1 0", maxWidth: 64, height: 3, borderRadius: 2, backgroundColor: "#d5dcd3" }} />;
+            <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 32 }}>
+              {entradas.map(([rn, v]) => {
                 const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
-                return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: "1 1 0", maxWidth: 64, height: `${Math.max(8, (v / maxV) * 100)}%`, borderRadius: "3px 3px 0 0", backgroundColor: cuenta ? "#1a472a" : "#d9d3c4" }} />;
+                return <div key={rn} title={`${rn}: ${v} pts`} style={{ flex: "1 1 0", height: `${Math.max(8, (v / maxV) * 100)}%`, borderRadius: "3px 3px 0 0", backgroundColor: cuenta ? "#1a472a" : "#d9d3c4" }} />;
               })}
             </div>
             <div className="denso" style={{ display: "flex", gap: 4, fontSize: 12, color: "#374151", marginTop: 2, lineHeight: 1.25 }}>
-              {lugares.map(([rn, v]) => <span key={rn} style={{ flex: "1 1 0", maxWidth: 64, textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br />{v == null ? "–" : <b>{v}</b>}</span>)}
+              {entradas.map(([rn, v]) => <span key={rn} style={{ flex: "1 1 0", textAlign: "center", overflow: "hidden", whiteSpace: "nowrap" }}>{rondaCorta(rn)}<br /><b>{v}</b></span>)}
             </div>
           </div>
         )}
       </div>
-      {!cerrada && jugados > 0 && (
-        <div style={{ marginTop: 8, fontSize: 15.5, color: "#1f2937", backgroundColor: "#f7f3e9", borderRadius: 10, padding: "8px 12px", lineHeight: 1.4 }}>
-          {jugados >= n
-            ? <><b>Para sumar puntos necesitas {Math.min(...me.best7Net) + 1} o más.</b> Esa tarjeta reemplazaría a la más baja de las {n} que hoy cuentan ({Math.min(...me.best7Net)}).</>
-            : <><b>Todas tus tarjetas suman.</b> Te {n - jugados === 1 ? "falta 1" : `faltan ${n - jugados}`} para completar las {n} que cuentan.</>}
+      {((!conBarras && entradas.length > 0) || frase) && (
+        <div className="mt-linea" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "5px 7px", marginTop: 10 }}>
+          {!conBarras && entradas.map(([rn, v]) => {
+            const cuenta = !me.best7NetLabels || me.best7NetLabels.has(rn);
+            return <span key={rn} title={`${rn}: ${v} pts${cuenta ? "" : " (no cuenta)"}`} style={{ fontSize: 14.5, lineHeight: 1.3, padding: "2px 8px", borderRadius: 7, whiteSpace: "nowrap", backgroundColor: cuenta ? "#e8f0e7" : "#f3f1ec", color: cuenta ? "#1a472a" : "#4b5563" }}>{rondaCorta(rn)} <b>{v}</b></span>;
+          })}
+          {frase && <span style={{ fontSize: 15, color: "#374151", lineHeight: 1.3 }}>{frase}</span>}
         </div>
       )}
       {!cerrada && (
