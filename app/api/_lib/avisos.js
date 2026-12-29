@@ -14,6 +14,10 @@ const leer = async (ruta) => {
   if (!r.ok) throw new Error(`base ${r.status}`);
   return r.json();
 };
+const escribir = async (ruta, valor) => {
+  const r = await fetch(`${DB}/${ruta}.json`, { method: "PUT", body: JSON.stringify(valor), cache: "no-store" });
+  if (!r.ok) throw new Error(`base ${r.status}`);
+};
 const borrar = (ruta) => fetch(`${DB}/${ruta}.json`, { method: "DELETE", cache: "no-store" }).catch(() => {});
 // Marca un aviso como hecho. Devuelve false si ya estaba: aunque dos teléfonos avisen lo mismo, sale una sola vez.
 const marcar = async (clave) => {
@@ -64,7 +68,7 @@ async function mandar(quienes, aviso) {
   return res.reduce((a, b) => a + b, 0);
 }
 // "Mario H." al final de la frase no lleva dos puntos seguidos
-const sinDoble = (a) => ({ ...a, body: a.body.replace(/\.\./g, ".") });
+const sinDoble = ({ literal, ...a }) => (literal ? a : { ...a, body: a.body.replace(/\.\./g, ".") });
 const quiere = (s, tipo) => !s.tipos || s.tipos[tipo] !== false;
 
 export async function avisar({ tipo, id, pids, de }) {
@@ -101,6 +105,31 @@ export async function avisar({ tipo, id, pids, de }) {
     return mandar((s, k) => k === id, { title: "Los avisos funcionan", body: "Así te van a llegar los avisos de la Copa Grosspi.", url: "/", tag: "prueba" });
   }
   return 0;
+}
+
+// Mensaje escrito por el administrador, para todos o sólo para los que van a una salida. Queda en la base (la app lo
+// muestra en Inicio por unos días) y sale como aviso. El id lo pone la app: reintentar no lo manda dos veces.
+export async function mensaje({ pin, id, texto, salida, de }) {
+  const t = String(texto || "").trim().slice(0, 240);
+  if (!idValido(id) || !t) return { error: "TEXTO" };
+  const real = await leer("adminPin");
+  if (!real || String(pin || "") !== String(real)) return { error: "PIN" };
+  let para = null, titulo = "Mensaje de la Copa Grosspi";
+  if (salida) {
+    const s = idValido(salida) ? await leer(`salidas/${salida}`) : null;
+    para = s ? jugadoresSalida(s) : [];
+    if (!para.length) return { error: "SALIDA" };
+    titulo = `Sobre tu salida del ${fecha(s.date)}`;
+  }
+  if (!(await marcar(`mensaje-${id}`))) return { repetido: true, enviados: 0 };
+  try { await escribir(`mensajes/${id}`, { id, texto: t, titulo, at: new Date().toISOString(), ...(para ? { para } : {}) }); }
+  catch (e) { await borrar(`avisos/hechos/mensaje-${id}`); throw e; }
+  let enviados = 0;
+  try { if (clavePublica()) enviados = await mandar((s, k) => k !== de && (!para || para.includes(s.pid)), { title: titulo, body: t, url: "/?ir=inicio", tag: `mensaje-${id}`, literal: true }); }
+  catch (e) { console.error("mensaje", e.message); } // ya quedó en Inicio aunque el aviso falle
+  const viejos = Object.values((await leer("mensajes").catch(() => null)) || {}).filter((m) => m && m.id && Date.now() - Date.parse(m.at || 0) > 30 * 86400000);
+  await Promise.all(viejos.map((m) => borrar(`mensajes/${m.id}`)));
+  return { enviados };
 }
 
 // Una vez al día, en la tarde. Son tres cosas y cada una se avisa una sola vez, para no llenar de avisos:

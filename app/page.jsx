@@ -476,7 +476,9 @@ const DB = { players: `${ROOT}/players`, rounds: `${ROOT}/rounds`, hcp2026: `${R
   // salidas: rondas agendadas por los jugadores · enVivo: tarjetas que se van anotando hoyo a hoyo
   salidas: `${ROOT}/salidas`, enVivo: `${ROOT}/enVivo`,
   // objeciones: avisos de los jugadores sobre un resultado ya cargado, para que el admin lo revise
-  objeciones: `${ROOT}/objeciones` };
+  objeciones: `${ROOT}/objeciones`,
+  // mensajes: los que escribe el administrador para el grupo (los guarda el servidor, app/api/mensaje)
+  mensajes: `${ROOT}/mensajes` };
 
 // ===== Avisos al celular =====
 // Cada teléfono que acepta queda anotado en avisos/subs. Los manda el servidor (app/api/avisar y app/api/recordar).
@@ -1045,6 +1047,7 @@ export default function App() {
   const [salidas, setSalidas] = useState({}); // { [id]: { id, date, roundName, playerIds, creadoPor, creadoAt } }
   const [enVivo, setEnVivo] = useState({}); // { [id]: tarjeta que se anota hoyo a hoyo }
   const enVivoRef = useRef({});
+  const [mensajes, setMensajes] = useState({}); // { [id]: { id, texto, titulo, at, para? } }
   const [objeciones, setObjeciones] = useState({}); // { [id]: { id, rid, roundName, pid, por, hoyos, at } }
   const [temporadas, setTemporadas] = useState({}); // { [año]: configuración de la temporada }
   const [tempLoaded, setTempLoaded] = useState(false);
@@ -1075,7 +1078,7 @@ export default function App() {
     setYoApp(lsGet(YO_KEY, null));
 
     // Subscribe to Firebase realtime updates
-    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp, unsubPend, unsubCuotas, unsubSalidas, unsubVivo, unsubObj;
+    let unsubPlayers, unsubRounds, unsubHcp, unsubIndex, unsubPicado, unsubTemp, unsubPend, unsubCuotas, unsubSalidas, unsubVivo, unsubObj, unsubMsj;
     let firstPlayers = true, firstRounds = true, firstHcp = true;
 
     (async () => {
@@ -1133,6 +1136,7 @@ export default function App() {
         setPendingIndex(v);
       });
       unsubCuotas = await fbSubscribe(DB.cuotas, (val) => setCuotas(val && typeof val === "object" ? val : {}));
+      unsubMsj = await fbSubscribe(DB.mensajes, (val) => setMensajes(val && typeof val === "object" ? val : {}));
       unsubObj = await fbSubscribe(DB.objeciones, (val) => setObjeciones(val && typeof val === "object" ? val : {}));
       unsubSalidas = await fbSubscribe(DB.salidas, (val) => setSalidas(val && typeof val === "object" ? val : {}));
       unsubVivo = await fbSubscribe(DB.enVivo, (val) => {
@@ -1170,6 +1174,7 @@ export default function App() {
       if (unsubSalidas) unsubSalidas();
       if (unsubVivo) unsubVivo();
       if (unsubObj) unsubObj();
+      if (unsubMsj) unsubMsj();
     };
   }, []);
 
@@ -1399,7 +1404,8 @@ export default function App() {
   irRef.current = (url) => {
     let q; try { q = new URL(url, window.location.origin).searchParams; } catch { return; }
     const ir = q.get("ir");
-    if (ir === "cargar") nav("manual");
+    if (ir === "inicio") nav("dashboard");
+    else if (ir === "cargar") nav("manual");
     else if (ir === "salidas") { nav("dashboard"); setTimeout(() => { try { document.getElementById("salidas")?.scrollIntoView({ block: "start" }); window.scrollBy(0, -70); } catch {} }, 400); }
     else if (ir === "ronda") {
       const r = rounds.find(x => x.id === q.get("rid"));
@@ -1600,13 +1606,14 @@ export default function App() {
     {id:"manual",icon:"tarjeta",label:isAdmin ? "Cargar ronda" : "Enviar tarjeta"},
     {id:"resumen",icon:"premio",label:"Resumen del año"},
     {id:"reglamento",icon:"reglamento",label:"Reglamento"},
+    ...(isAdmin ? [{id:"mensaje",icon:"mensaje",label:"Enviar mensaje"}] : []),
     ...(isAdmin ? [{id:"cuotas",icon:"cuotas",label:"Cuotas"}] : []),
     ...(isAdmin ? [{id:"settings",icon:"config",label:"Configuración"}] : []),
   ];
   // Celular: en las pestañas se ve la marca; en el resto, un único botón "Volver"
   const enRaiz = TABS_RAIZ.includes(view);
   // El año de arriba no aplica donde la pantalla trae su propio filtro o no depende de la temporada
-  const sinAnio = ["mas", "quien", "manual", "stats", "picado", "settings"].includes(view);
+  const sinAnio = ["mas", "quien", "manual", "stats", "picado", "settings", "mensaje"].includes(view);
   const volver = () => { if (window.history.length > 1) window.history.back(); else nav(raiz); };
 
   return (
@@ -1714,10 +1721,12 @@ export default function App() {
           </div>
         )}
         {view==="dashboard" && <InvitacionAvisos yo={yo} isAdmin={isAdmin} />}
-        {view==="dashboard" && <Dashboard temporadas={temporadas} saveTemporada={saveTemporada} rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={indiceVisible} movimiento={movimiento}
+        {view==="dashboard" && <Dashboard mensajes={mensajes} yoApp={yo} temporadas={temporadas} saveTemporada={saveTemporada} rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={indiceVisible} movimiento={movimiento}
           salidas={salidas} enVivo={enVivo} guardarSalida={guardarSalida} guardarVivo={guardarVivo} allRounds={rounds} objeciones={objeciones} />}
         {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} movimiento={movimiento} rounds={yearRounds} />}
         {view==="resumen" && <ResumenTemporada rankings={rankings} rounds={yearRounds} players={players} year={year} hcpData={hcpYear} />}
+        {view==="mensaje" && isAdmin && <MensajeView players={players} salidas={salidas} mensajes={mensajes} pin={adminPin} />}
+        {view==="mensaje" && !isAdmin && <div style={S.empty}>Acceso restringido a administradores</div>}
         {view==="cuotas" && isAdmin && <CuotasView players={players} year={year} cuotas={cuotas} saveCuota={saveCuota} />}
         {view==="cuotas" && !isAdmin && <div style={S.empty}>Acceso restringido a administradores</div>}
         {view==="rounds" && <Rounds rounds={yearRounds} players={players} nav={nav} year={year} hcp2026={hcpYear} isAdmin={isAdmin} saveRounds={saveRounds} allRounds={rounds} />}
@@ -1782,6 +1791,7 @@ const ICONOS = {
   premio: <><circle cx="12" cy="9" r="5" /><path d="M9 13.2 7.5 20.5 12 18l4.5 2.5L15 13.2" /></>,
   cuotas: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><circle cx="12" cy="12" r="2.6" /><path d="M6.8 10v4" /><path d="M17.2 10v4" /></>,
   compartir: <><path d="M12 15V4" /><path d="M8 7.5 12 4l4 3.5" /><path d="M6 12v6.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V12" /></>,
+  mensaje: <><path d="M4 5.5h16v11H11l-4.5 3.5v-3.5H4z" /><path d="M8 9.5h8" /><path d="M8 12.8h5" /></>,
   config: <><path d="M4 7h8" /><path d="M16 7h4" /><circle cx="14" cy="7" r="2" /><path d="M4 12h2" /><path d="M10 12h10" /><circle cx="8" cy="12" r="2" /><path d="M4 17h10" /><path d="M18 17h2" /><circle cx="16" cy="17" r="2" /></>,
   volver: <path d="M14.5 5 8 12l6.5 7" />,
   chevron: <path d="M9 5l7 7-7 7" />,
@@ -1820,7 +1830,7 @@ function Banda({ sub, accion, px = 16, py = 16, mb = 12, children }) {
 
 // Pestañas de la barra inferior y secciones que cuelgan de "Más"
 const TABS_RAIZ = ["dashboard", "ranking", "rounds", "manual", "mas"];
-const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "settings", "resumen", "cuotas"];
+const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "settings", "resumen", "cuotas", "mensaje"];
 const raizDe = (v, actual) => TABS_RAIZ.includes(v) ? v : SUB_MAS.includes(v) ? "mas" : actual;
 
 // "Más": pantalla completa con filas grandes (antes era un panel lateral)
@@ -1832,6 +1842,7 @@ function MasView({ nav, yo, yoNombre, isAdmin, letra, setLetra, onLogout, resume
     ["compare", "comparar", "Comparar y duelos", "Quién le gana a quién, lado a lado"],
     ["resumen", "premio", "Resumen de la temporada", "Premios y números del año"],
     ["reglamento", "reglamento", "Reglamento", "Las reglas de la copa"],
+    ...(isAdmin ? [["mensaje", "mensaje", "Enviar mensaje", "A todo el grupo o a los de una salida"]] : []),
     ...(isAdmin ? [["cuotas", "cuotas", "Cuotas", "Quién pagó la cuota del año"]] : []),
     ...(isAdmin ? [["settings", "config", "Configuración", "Jugadores, temporadas, fotos y PIN"]] : []),
   ];
@@ -2061,6 +2072,124 @@ async function compartirRanking(rankings, year, modo) {
 }
 
 // 7 · Cuotas: lista simple de quién pagó la cuota anual. La marca el admin (tesorero).
+// ===== Mensajes del administrador =====
+const MENSAJE_DIAS = 3, MENSAJE_MAX = 200;
+const MENSAJES_VISTOS = "grosspi:mensajesVistos";
+const mensajesVigentes = (mensajes) => Object.values(mensajes || {}).filter(m => m && m.id && m.texto && Date.now() - Date.parse(m.at || 0) < MENSAJE_DIAS * 86400000)
+  .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+const cuandoMensaje = (iso) => {
+  const d = new Date(iso), dia = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  const cual = dia(d) === hoyISO() ? "hoy" : dia(d) === dia(new Date(Date.now() - 86400000)) ? "ayer" : fechaCorta(dia(d));
+  return `${cual}, ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+// En Inicio: cada uno lo cierra con un toque; a los 3 días se va solo
+function MensajesInicio({ mensajes, yo }) {
+  const [vistos, setVistos] = useState(() => lsGet(MENSAJES_VISTOS, []) || []);
+  const lista = mensajesVigentes(mensajes).filter(m => !vistos.includes(m.id) && (!m.para || (yo && Object.values(m.para).includes(yo)))).slice(0, 2); // de a dos, para no llenar Inicio
+  if (!lista.length) return null;
+  const cerrar = (id) => { const v = [...vistos, id].slice(-40); setVistos(v); lsSet(MENSAJES_VISTOS, v); };
+  return lista.map(m => (
+    <div key={m.id} style={{ ...S.card, padding: "10px 6px 10px 14px", borderLeft: "4px solid #b98a2b", display: "flex", alignItems: "flex-start", gap: 6 }}>
+      <div style={{ flex: 1, minWidth: 0, padding: "2px 0" }}>
+        <div style={{ fontSize: 16.5, fontWeight: 600, color: "#111827", lineHeight: 1.4, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{m.texto}</div>
+        <div style={{ fontSize: 14.5, color: "#374151", marginTop: 2 }}>{m.para ? m.titulo : "Administrador"} · {cuandoMensaje(m.at)}</div>
+      </div>
+      <button aria-label="Cerrar este mensaje" onClick={() => cerrar(m.id)} style={{ width: 44, height: 44, flexShrink: 0, border: "none", background: "none", color: "#374151", fontSize: 20, fontWeight: 700, cursor: "pointer" }}>✕</button>
+    </div>
+  ));
+}
+function MensajeView({ players, salidas, mensajes, pin }) {
+  const [texto, setTexto] = useState("");
+  const [salida, setSalida] = useState("");
+  const [revisar, setRevisar] = useState(false);
+  const [ocupado, setOcupado] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [subs, setSubs] = useState(null); // personas con avisos activos; null = no se sabe
+  const idRef = useRef(null); // un mismo id mientras se reintenta el mismo mensaje
+  useEffect(() => { fbGetStrict(AVISOS_SUBS).then(v => setSubs([...new Set(Object.values(v || {}).map(x => x && x.pid).filter(Boolean))])).catch(() => setSubs(null)); }, []);
+  const todos = players.map(p => p.name), nombre = (pid) => nombreBreve(players.find(p => p.id === pid)?.name || pid, todos);
+  const proximas = Object.values(salidas || {}).filter(s => s && s.id && s.date >= hoyISO() && jugadoresSalida(s).length)
+    .sort((a, b) => (a.date + String(a.hora || "99:99").padStart(5, "0")).localeCompare(b.date + String(b.hora || "99:99").padStart(5, "0")));
+  const elegida = proximas.find(s => s.id === salida) || null;
+  const destino = elegida ? jugadoresSalida(elegida) : players.map(p => p.id);
+  const conAviso = subs ? destino.filter(pid => subs.includes(pid)).length : null;
+  const limpio = texto.trim(), titulo = elegida ? `Sobre tu salida del ${fechaCorta(elegida.date)}` : "Mensaje de la Copa Grosspi";
+  const enviar = async () => {
+    setOcupado("enviar"); setMsg(null);
+    if (!idRef.current) idRef.current = "msj" + Date.now();
+    const a = lsGet(AVISOS_KEY, null), ctl = new AbortController(), corte = setTimeout(() => ctl.abort(), 25000);
+    try {
+      const r = await fetch("/api/mensaje", { method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin, id: idRef.current, texto: limpio, salida: elegida ? elegida.id : undefined, de: a ? a.hash : undefined }) });
+      const j = await r.json().catch(() => ({}));
+      if (j.error === "PIN") setMsg({ ok: false, t: "El PIN de administrador cambió. Sal de la app y vuelve a entrar como administrador." });
+      else if (j.error === "SALIDA") setMsg({ ok: false, t: "Esa salida ya no existe. Elige otra vez a quién va." });
+      else if (!r.ok) throw new Error("FALLO");
+      else {
+        setMsg({ ok: true, t: j.repetido ? "Ese mensaje ya se había enviado." : `Mensaje enviado. ${j.enviados ? `Salió a ${j.enviados} ${j.enviados === 1 ? "teléfono" : "teléfonos"} y queda en Inicio por ${MENSAJE_DIAS} días.` : `Queda en Inicio por ${MENSAJE_DIAS} días.`}` });
+        idRef.current = null; setTexto(""); setSalida(""); setRevisar(false);
+      }
+    } catch { setMsg({ ok: false, t: "No se pudo confirmar el envío. Revisa la señal y toca Enviar otra vez: no se manda dos veces." }); }
+    finally { clearTimeout(corte); setOcupado(null); }
+  };
+  const quitar = async (m) => {
+    if (!confirm("¿Quitar este mensaje de Inicio? El aviso que ya llegó a los teléfonos no se puede retirar.")) return;
+    setOcupado(m.id); setMsg(null);
+    try { await fbUpdateStrict({ [`${DB.mensajes}/${m.id}`]: null }); } catch (e) { setMsg({ ok: false, t: errorGuardar(e) }); } finally { setOcupado(null); }
+  };
+  const enviados = mensajesVigentes(mensajes);
+  const rotulo = { display: "block", fontSize: 16, fontWeight: 700, color: "#1f2937", marginBottom: 6 };
+  return (
+    <div style={S.view}>
+      <Encabezado titulo="Enviar mensaje" sub="Llega como aviso al celular y queda en Inicio por 3 días." />
+      {msg && <div role="status" style={{ padding: "12px 14px", borderRadius: 10, marginBottom: 14, fontSize: 16, fontWeight: 600, backgroundColor: msg.ok ? "#f1f7f2" : "#fef2f2", color: msg.ok ? "#065f46" : "#991b1b", border: `1px solid ${msg.ok ? "#a9cdb5" : "#e0b4ae"}` }}>{msg.t}</div>}
+      {MODO_PRUEBA ? <div style={S.card}>En modo prueba no se envían mensajes.</div> : !revisar ? (
+        <div style={S.card}>
+          <label style={rotulo} htmlFor="msj-para">Para</label>
+          <select id="msj-para" value={elegida ? salida : ""} onChange={e => { setSalida(e.target.value); idRef.current = null; }} style={{ ...S.input, marginBottom: 14 }}>
+            <option value="">Todo el grupo</option>
+            {proximas.map(s => <option key={s.id} value={s.id}>Salida {fechaCorta(s.date)}{horaCorta(s.hora) ? `, ${horaCorta(s.hora)} hrs` : ""} ({jugadoresSalida(s).map(nombre).join(", ")})</option>)}
+          </select>
+          <label style={rotulo} htmlFor="msj-texto">Mensaje</label>
+          <textarea id="msj-texto" value={texto} maxLength={MENSAJE_MAX} rows={4} placeholder="Ej: El sábado la cancha abre a las 9:00." onChange={e => { setTexto(e.target.value); idRef.current = null; }}
+            style={{ ...S.input, fontFamily: "inherit", fontSize: 17, lineHeight: 1.4, resize: "vertical" }} />
+          <div style={{ fontSize: 14.5, color: "#374151", textAlign: "right", margin: "4px 0 12px" }}>{texto.length} de {MENSAJE_MAX}</div>
+          <button style={{ ...S.btn, ...S.btnP, width: "100%", minHeight: 52, fontSize: 17, opacity: limpio ? 1 : 0.5 }} disabled={!limpio} onClick={() => { setMsg(null); setRevisar(true); try { window.scrollTo(0, 0); } catch {} }}>Revisar antes de enviar</button>
+        </div>
+      ) : (
+        <div style={S.card}>
+          <Banda>Así va a llegar</Banda>
+          <div style={{ display: "flex", gap: 12, alignItems: "flex-start", backgroundColor: "#eceef1", borderRadius: 16, padding: "12px 14px", marginBottom: 14 }}>
+            <img src="/icons/icon-96x96.png" alt="" width={40} height={40} style={{ borderRadius: 10, flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "#111827" }}>{titulo}</div>
+              <div style={{ fontSize: 16, color: "#1f2937", lineHeight: 1.4, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{limpio}</div>
+            </div>
+          </div>
+          <div style={{ fontSize: 16, color: "#1f2937", lineHeight: 1.45, marginBottom: 14 }}>
+            Para <b>{elegida ? juntar(destino.map(nombre)) : `todo el grupo (${destino.length} jugadores).`}</b>
+            {conAviso !== null && (conAviso === destino.length ? " Todos tienen los avisos activados." : conAviso ? ` ${conAviso} ${conAviso === 1 ? "tiene" : "tienen"} los avisos activados; el resto lo ve al abrir la app.` : " Nadie de ellos tiene los avisos activados: lo ven al abrir la app.")}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button style={{ ...S.btn, ...S.btnS, flex: 1 }} disabled={!!ocupado} onClick={() => setRevisar(false)}>Corregir</button>
+            <button style={{ ...S.btn, ...S.btnP, flex: 1.6, minHeight: 52, fontSize: 17 }} disabled={!!ocupado} onClick={enviar}>{ocupado === "enviar" ? "Enviando…" : "Enviar"}</button>
+          </div>
+        </div>
+      )}
+      {enviados.length > 0 && <div style={S.card}>
+        <Banda sub="Los que siguen a la vista en Inicio">Enviados</Banda>
+        {enviados.map((m, i) => (
+          <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 0", borderTop: i ? "1px solid #d5dae0" : "none" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 16, color: "#111827", lineHeight: 1.35, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{m.texto}</div>
+              <div style={{ fontSize: 14.5, color: "#374151" }}>{m.para ? `A ${Object.values(m.para).map(nombre).join(", ")}` : "A todos"} · {cuandoMensaje(m.at)}</div>
+            </div>
+            <button style={{ ...S.btn, ...S.btnS, padding: "8px 14px", minHeight: 44, flexShrink: 0 }} disabled={!!ocupado} onClick={() => quitar(m)}>Quitar</button>
+          </div>
+        ))}
+      </div>}
+    </div>
+  );
+}
 function CuotasView({ players, year, cuotas, saveCuota }) {
   const [msg, setMsg] = useState(null);
   const [ocupado, setOcupado] = useState(null);
@@ -3742,7 +3871,7 @@ function Novedades({ rounds, rankings, movimiento, nav }) {
   );
 }
 
-function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado, pendingIndex, movimiento, salidas, enVivo, guardarSalida, guardarVivo, allRounds, objeciones, temporadas, saveTemporada}) {
+function Dashboard({mensajes, yoApp, rankings, rounds, nav, annual, players, year, hcp2026, isAdmin, palmares, picado, pendingIndex, movimiento, salidas, enVivo, guardarSalida, guardarVivo, allRounds, objeciones, temporadas, saveTemporada}) {
   const top5 = rankings.slice(0,5);
   const sortedRounds = [...rounds].sort((a,b) => new Date(b.date)-new Date(a.date));
   const months = year === 2025
@@ -3759,6 +3888,7 @@ function Dashboard({rankings, rounds, nav, annual, players, year, hcp2026, isAdm
       <AvisoPicado ed={picado?.[year]} year={year} nav={nav} />
       {isAdmin && saveTemporada && <AjusteFechasVerano temporadas={temporadas} saveTemporada={saveTemporada} enInicio />}
       <Novedades rounds={rounds} rankings={rankings} movimiento={movimiento} nav={nav} />
+      <MensajesInicio mensajes={mensajes} yo={yoApp} />
       <TarjetasPorEnviar players={players} />
       {isAdmin && <ObjecionesAdmin objeciones={objeciones} players={players} rounds={allRounds || rounds} nav={nav} />}
       <EnVivoInicio enVivo={enVivo} players={players} guardarVivo={guardarVivo} nav={nav} hcpDe={hcpVivo} isAdmin={isAdmin} />
@@ -9170,7 +9300,7 @@ const S = {
   sidebarOpen:{transform:"translateX(0)"},
   logoWrap:{padding:"16px 20px",borderBottom:"1px solid #2f6142",display:"flex",justifyContent:"center"},
   logoImg:{width:100,borderRadius:8},
-  navList:{flex:1,padding:"12px 10px",display:"flex",flexDirection:"column",gap:1},
+  navList:{overflowY:"auto",minHeight:0,flex:1,padding:"12px 10px",display:"flex",flexDirection:"column",gap:1},
   navBtn:{display:"flex",alignItems:"center",gap:12,padding:"11px 12px",borderRadius:8,border:"none",backgroundColor:"transparent",color:"#dfe9e2",fontSize:16,fontWeight:600,cursor:"pointer",textAlign:"left",width:"100%",transition:"all 0.15s"},
   navActive:{backgroundColor:"#2f6142",color:"#fff"},
   sideFooter:{padding:"12px 16px",borderTop:"1px solid #2f6142"},
