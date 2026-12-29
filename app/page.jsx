@@ -408,7 +408,7 @@ function enviarDeCola(e) {
   const { intentos, ...limpia } = e;
   guardarCola(leerCola().map(x => (x.id === e.id ? { ...x, intentos: (x.intentos || 0) + 1 } : x)));
   enVuelo[e.id] = fbUpdateStrict({ [`${DB.pending}/${e.id}`]: limpia, [`${DB.pendingIndex}/${e.id}`]: resumenSolicitud(limpia) }, 86400000)
-    .then(() => { guardarCola(leerCola().filter(x => x.id !== e.id)); })
+    .then(() => { guardarCola(leerCola().filter(x => x.id !== e.id)); mandarAviso("tarjeta", e.id); })
     .finally(() => { delete enVuelo[e.id]; });
   return enVuelo[e.id];
 }
@@ -477,6 +477,187 @@ const DB = { players: `${ROOT}/players`, rounds: `${ROOT}/rounds`, hcp2026: `${R
   salidas: `${ROOT}/salidas`, enVivo: `${ROOT}/enVivo`,
   // objeciones: avisos de los jugadores sobre un resultado ya cargado, para que el admin lo revise
   objeciones: `${ROOT}/objeciones` };
+
+// ===== Avisos al celular =====
+// Cada teléfono que acepta queda anotado en avisos/subs. Los manda el servidor (app/api/avisar y app/api/recordar).
+// Sin las claves puestas en Vercel, nada de esto se muestra.
+const AVISOS_KEY = "grosspi:avisos"; // { hash, firma, tipos } de este teléfono
+const AVISOS_NO_KEY = "grosspi:avisosNo"; // tocó "Ahora no": no se le vuelve a ofrecer solo
+const AVISOS_SUBS = `${ROOT}/avisos/subs`;
+const TIPOS_AVISO = [
+  ["tarjeta", "Tarjetas por revisar", "Cuando llega una o lleva más de un día esperando", true],
+  ["salida", "Salidas nuevas", "Cuando se agenda una salida con cupo"],
+  ["recordar", "Recordatorios", "Tu salida de mañana, o una tarjeta que no enviaste"],
+  ["cargada", "Tu tarjeta ya está cargada", "Cuando el administrador la carga"],
+];
+const avisosSoportados = () => typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const esIphone = () => typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+let _claveAvisos = null;
+function claveAvisos() {
+  if (!_claveAvisos) _claveAvisos = fetch("/api/avisar", { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).then(j => (j && j.clave) || null).catch(() => { _claveAvisos = null; return null; });
+  return _claveAvisos;
+}
+const guardarAvisosLocal = (v) => {
+  try { if (v) localStorage.setItem(AVISOS_KEY, JSON.stringify(v)); else localStorage.removeItem(AVISOS_KEY); } catch {}
+  try { window.dispatchEvent(new Event("grosspi:avisos")); } catch {}
+};
+function claveBytes(k) {
+  const b = atob((k + "=".repeat((4 - (k.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(b, c => c.charCodeAt(0));
+}
+async function suscribir(clave) {
+  const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, x) => setTimeout(() => x(new Error("TIMEOUT")), 10000))]);
+  let sub = await reg.pushManager.getSubscription();
+  // Si se cambiaron las claves en Vercel, la suscripción anterior ya no sirve
+  const usada = sub && sub.options && sub.options.applicationServerKey;
+  if (usada && String(new Uint8Array(usada)) !== String(claveBytes(clave))) { await sub.unsubscribe(); sub = null; }
+  return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: claveBytes(clave) });
+}
+async function huellaAvisos(sub) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sub.endpoint));
+  return [...new Uint8Array(h)].slice(0, 16).map(x => x.toString(16).padStart(2, "0")).join("");
+}
+async function anotarAvisos(sub, pid, rol, tipos) {
+  const j = sub.toJSON(), hash = await huellaAvisos(sub);
+  await fbUpdateStrict({ [`${AVISOS_SUBS}/${hash}`]: { sub: { endpoint: j.endpoint, keys: j.keys }, pid: pid || "", rol, tipos, at: new Date().toISOString() } });
+  guardarAvisosLocal({ hash, tipos, firma: [hash, pid || "", rol].join("|") });
+  return hash;
+}
+// Tiene que partir de un toque: el permiso se pide antes que cualquier otra cosa, o el iPhone lo rechaza
+async function activarAvisos(pid, rol) {
+  const permiso = await Notification.requestPermission();
+  if (permiso !== "granted") throw new Error("PERMISO");
+  const clave = await claveAvisos();
+  if (!clave) throw new Error("CLAVE");
+  await anotarAvisos(await suscribir(clave), pid, rol, Object.fromEntries(TIPOS_AVISO.map(t => [t[0], true])));
+}
+async function apagarAvisos() {
+  const a = lsGet(AVISOS_KEY, null);
+  if (a) await fbUpdateStrict({ [`${AVISOS_SUBS}/${a.hash}`]: null });
+  try { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch {}
+  guardarAvisosLocal(null);
+  lsSet(AVISOS_NO_KEY, true);
+}
+// Le cuenta al servidor que pasó algo. Si falla no importa: el dato ya quedó guardado, sólo no sale el aviso
+function mandarAviso(tipo, id, extra) {
+  if (MODO_PRUEBA) return Promise.resolve();
+  const a = lsGet(AVISOS_KEY, null);
+  return fetch("/api/avisar", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo, id, de: a ? a.hash : undefined, ...extra }) })
+    .then(r => (r.ok ? r.json() : null)).catch(() => null);
+}
+const errorAvisos = (e) => (e && e.message === "PERMISO"
+  ? (esIphone() ? "El iPhone no dio permiso. Se activa en Ajustes → Notificaciones → Grosspi." : "El teléfono no dio permiso. Se activa en los ajustes de notificaciones de la app o del navegador.")
+  : "No se pudo activar. Revisa la señal y prueba de nuevo.");
+function useAvisosLocal() {
+  const [a, setA] = useState(null);
+  useEffect(() => {
+    const leer = () => setA(lsGet(AVISOS_KEY, null));
+    leer(); window.addEventListener("grosspi:avisos", leer);
+    return () => window.removeEventListener("grosspi:avisos", leer);
+  }, []);
+  return a;
+}
+// Al abrir la app: mantiene al día quién usa este teléfono y ofrece activar los avisos una sola vez
+function InvitacionAvisos({ yo, isAdmin }) {
+  const [ver, setVer] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [error, setError] = useState(null);
+  const rol = isAdmin ? "admin" : "jugador";
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      if (!avisosSoportados() || MODO_PRUEBA) return;
+      const clave = await claveAvisos();
+      if (!clave || !vivo) return;
+      const a = lsGet(AVISOS_KEY, null);
+      if (a && Notification.permission === "granted") {
+        try {
+          const sub = await suscribir(clave), h = await huellaAvisos(sub);
+          // Se vuelve a anotar si cambió la persona, el rol o la dirección del teléfono, o si ya no está en la lista
+          if (a.firma !== [h, yo || "", rol].join("|") || !(await fbGetStrict(`${AVISOS_SUBS}/${h}/at`))) {
+            await anotarAvisos(sub, yo, rol, a.tipos || {});
+            if (h !== a.hash) fbUpdateStrict({ [`${AVISOS_SUBS}/${a.hash}`]: null }).catch(() => {});
+          }
+        } catch {}
+        return;
+      }
+      if (!a && Notification.permission !== "denied" && !lsGet(AVISOS_NO_KEY, false)) setTimeout(() => { if (vivo) setVer(true); }, 1200);
+    })();
+    return () => { vivo = false; };
+  }, [yo, rol]);
+  if (!ver) return null;
+  const activar = async () => {
+    setOcupado(true); setError(null);
+    try { await activarAvisos(yo, rol); setVer(false); } catch (e) { setError(errorAvisos(e)); } finally { setOcupado(false); }
+  };
+  const cerrar = () => { lsSet(AVISOS_NO_KEY, true); setVer(false); };
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 1500, backgroundColor: "rgba(17,24,39,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="titulo-avisos" style={{ backgroundColor: "#fff", borderRadius: 16, width: "100%", maxWidth: 400, maxHeight: "88vh", overflowY: "auto", padding: "20px 18px 14px", boxShadow: "0 18px 50px rgba(0,0,0,0.35)" }}>
+        <div style={{ width: 58, height: 58, borderRadius: 16, backgroundColor: "#1a472a", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 12px" }}><Icono n="campana" size={32} sw={2} /></div>
+        <h2 id="titulo-avisos" style={{ margin: "0 0 4px", fontSize: 24, fontWeight: 800, color: "#111827", textAlign: "center" }}>Activa los avisos</h2>
+        <p style={{ margin: "0 0 12px", fontSize: 16.5, color: "#374151", textAlign: "center" }}>Te llegan aunque la app esté cerrada.</p>
+        <div style={{ marginBottom: 14 }}>
+          {TIPOS_AVISO.filter(t => !t[3] || isAdmin).map(([k, titulo, desc]) => (
+            <div key={k} style={{ display: "flex", gap: 10, padding: "8px 0", borderTop: "1px solid #e9ecef" }}>
+              <span aria-hidden="true" style={{ color: "#1f6f43", fontWeight: 800, fontSize: 18, lineHeight: 1.3 }}>✓</span>
+              <span><span style={{ display: "block", fontSize: 17, fontWeight: 700, color: "#111827", lineHeight: 1.3 }}>{titulo}</span><span style={{ fontSize: 15.5, color: "#374151" }}>{desc}</span></span>
+            </div>
+          ))}
+        </div>
+        {error && <div role="alert" style={{ fontSize: 15.5, fontWeight: 600, color: "#991b1b", backgroundColor: "#fef2f2", border: "1px solid #e0b4ae", borderRadius: 10, padding: "10px 12px", marginBottom: 12 }}>{error}</div>}
+        <button style={{ ...S.btn, ...S.btnP, width: "100%", minHeight: 56, fontSize: 18 }} disabled={ocupado} onClick={activar}>{ocupado ? "Activando…" : "Activar avisos"}</button>
+        <button style={{ ...S.link, display: "block", width: "100%", minHeight: 48, marginTop: 4, textAlign: "center", color: "#374151", fontSize: 16 }} disabled={ocupado} onClick={cerrar}>{error ? "Cerrar" : "Ahora no"}</button>
+      </div>
+    </div>
+  );
+}
+// Más → Avisos: activar, elegir cuáles, probar y apagar
+function AvisosCard({ yo, isAdmin }) {
+  const a = useAvisosLocal();
+  const [clave, setClave] = useState(null);
+  const [ocupado, setOcupado] = useState(null);
+  const [msg, setMsg] = useState(null);
+  useEffect(() => { claveAvisos().then(setClave); }, []);
+  if (!clave || MODO_PRUEBA) return null;
+  const soporta = avisosSoportados(), activos = !!a && soporta && Notification.permission === "granted";
+  const correr = async (que, f) => { setOcupado(que); setMsg(null); try { await f(); } catch (e) { setMsg({ ok: false, t: que === "activar" ? errorAvisos(e) : errorGuardar(e) }); } finally { setOcupado(null); } };
+  const cambiar = (k) => correr(k, async () => {
+    const tipos = { ...a.tipos, [k]: a.tipos?.[k] === false };
+    await fbUpdateStrict({ [`${AVISOS_SUBS}/${a.hash}/tipos/${k}`]: tipos[k] });
+    guardarAvisosLocal({ ...a, tipos });
+  });
+  const probar = () => correr("probar", async () => {
+    const r = await mandarAviso("prueba", a.hash);
+    setMsg(r && r.enviados ? { ok: true, t: "Enviado. Debería llegar en unos segundos." } : { ok: false, t: "No se pudo enviar. Espera medio minuto y prueba de nuevo." });
+  });
+  return (
+    <div style={S.card}>
+      <Banda>Avisos en este teléfono</Banda>
+      {msg && <div role="status" style={{ padding: "10px 12px", borderRadius: 8, marginBottom: 12, fontSize: 15.5, fontWeight: 600, backgroundColor: msg.ok ? "#f1f7f2" : "#fef2f2", color: msg.ok ? "#065f46" : "#991b1b", border: `1px solid ${msg.ok ? "#a9cdb5" : "#e0b4ae"}` }}>{msg.t}</div>}
+      {!soporta ? <div style={{ fontSize: 16, color: "#374151" }}>{esIphone() ? "En iPhone, los avisos funcionan abriendo la app desde su ícono en la pantalla de inicio." : "Este navegador no permite recibir avisos."}</div>
+        : !activos ? <>
+          <div style={{ fontSize: 16, color: "#374151", marginBottom: 12 }}>{isAdmin ? "Tarjetas por revisar, salidas nuevas, recordatorios y cuando tu tarjeta quede cargada." : "Salidas nuevas, recordatorios y cuando tu tarjeta quede cargada."}</div>
+          <button style={{ ...S.btn, ...S.btnP, width: "100%", minHeight: 52, fontSize: 17 }} disabled={!!ocupado} onClick={() => correr("activar", () => activarAvisos(yo, isAdmin ? "admin" : "jugador"))}>{ocupado ? "Activando…" : "Activar avisos"}</button>
+        </> : <>
+          {TIPOS_AVISO.filter(t => !t[3] || isAdmin).map(([k, titulo, desc], i) => {
+            const on = a.tipos?.[k] !== false;
+            return (
+              <button key={k} role="switch" aria-checked={on} disabled={!!ocupado} onClick={() => cambiar(k)}
+                style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", minHeight: 62, padding: "8px 0", border: "none", borderTop: i ? "1px solid #d5dae0" : "none", background: "none", textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: "#16202b" }}>
+                <span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 17, fontWeight: 700 }}>{titulo}</span><span style={{ fontSize: 15, color: "#374151" }}>{desc}</span></span>
+                <span aria-hidden="true" style={{ width: 54, height: 32, borderRadius: 16, flexShrink: 0, padding: 3, boxSizing: "border-box", backgroundColor: on ? "#1f6f43" : "#8b95a1", display: "flex", justifyContent: on ? "flex-end" : "flex-start" }}><span style={{ width: 26, height: 26, borderRadius: "50%", backgroundColor: "#fff" }} /></span>
+              </button>
+            );
+          })}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <button style={{ ...S.btn, ...S.btnS, flex: "1 1 150px" }} disabled={!!ocupado} onClick={probar}>{ocupado === "probar" ? "Enviando…" : "Enviar uno de prueba"}</button>
+            <button style={{ ...S.btn, ...S.btnS, flex: "1 1 120px" }} disabled={!!ocupado} onClick={() => correr("apagar", apagarAvisos)}>Apagar todos</button>
+          </div>
+        </>}
+    </div>
+  );
+}
 
 // ===== Respaldo =====
 // Copia de jugadores, rondas, HCP, temporadas, Picado y cuotas. No lleva el PIN ni las fotos.
@@ -1093,6 +1274,7 @@ export default function App() {
       const up = {};
       entradas.forEach(e => { up[`${DB.pending}/${e.id}`] = e; up[`${DB.pendingIndex}/${e.id}`] = resumenSolicitud(e); });
       await fbUpdateStrict(up, 25000);
+      entradas.forEach(e => mandarAviso("tarjeta", e.id));
       return "enviada";
     }
     let corte;
@@ -1103,6 +1285,9 @@ export default function App() {
   // Lo que quedó por enviar se reintenta al abrir la app, al volver la señal y cada 30 segundos
   const cola = useCola();
   const hayCola = cola.length > 0;
+  useEffect(() => {
+    try { if (navigator.setAppBadge) (cola.length ? navigator.setAppBadge(cola.length) : navigator.clearAppBadge()).catch(() => {}); } catch {}
+  }, [cola.length]);
   useEffect(() => {
     if (!loaded || !hayCola) return;
     const yaCargada = (e) => {
@@ -1145,6 +1330,7 @@ export default function App() {
     const up = {};
     entries.forEach(e => { up[`${DB.pending}/${e.id}`] = e; up[`${DB.pendingIndex}/${e.id}`] = resumenSolicitud(e); });
     await fbUpdateStrict(up, 25000);
+    entries.forEach(e => mandarAviso("tarjeta", e.id));
   }, []);
   const guardarVivo = useCallback(async (id, campos) => {
     const up = {};
@@ -1208,6 +1394,34 @@ export default function App() {
     setMenuOpen(false);
     window.scrollTo(0, 0);
   };
+  // Al tocar un aviso se abre la pantalla que corresponde (app cerrada: viene en la dirección; abierta: mensaje)
+  const irRef = useRef(null);
+  irRef.current = (url) => {
+    let q; try { q = new URL(url, window.location.origin).searchParams; } catch { return; }
+    const ir = q.get("ir");
+    if (ir === "cargar") nav("manual");
+    else if (ir === "salidas") { nav("dashboard"); setTimeout(() => { try { document.getElementById("salidas")?.scrollIntoView({ block: "start" }); window.scrollBy(0, -70); } catch {} }, 400); }
+    else if (ir === "ronda") {
+      const r = rounds.find(x => x.id === q.get("rid"));
+      if (r) { setYear(roundYear(r)); nav("round-detail", { rid: r.id }); } else nav("rounds");
+    }
+  };
+  const [porAbrir, setPorAbrir] = useState(null);
+  useEffect(() => {
+    if (/[?&]ir=/.test(window.location.search)) {
+      setPorAbrir(window.location.href);
+      try { window.history.replaceState(window.history.state, "", window.location.pathname); } catch {}
+    }
+    if (!("serviceWorker" in navigator)) return;
+    const f = (e) => { if (e.data && e.data.type === "ABRIR") setPorAbrir(e.data.url); };
+    navigator.serviceWorker.addEventListener("message", f);
+    return () => navigator.serviceWorker.removeEventListener("message", f);
+  }, []);
+  useEffect(() => {
+    if (!porAbrir || !loaded || !tempLoaded || !role || (!isAdmin && !yo)) return;
+    const u = porAbrir; setPorAbrir(null);
+    setTimeout(() => irRef.current(u), 50); // después de elegir la temporada inicial
+  }, [porAbrir, loaded, tempLoaded, role, isAdmin, yo]);
   const abrirMenu = () => {
     setMenuOpen(true);
     try { window.history.pushState(hs({ ...estadoRef.current, menu: true }), ""); } catch {}
@@ -1499,6 +1713,7 @@ export default function App() {
             <button onClick={salirModoPrueba} style={{border:"1px solid rgba(255,255,255,.6)",background:"transparent",color:"#fff",borderRadius:6,padding:"3px 8px",fontSize:11,cursor:"pointer"}}>Salir</button>
           </div>
         )}
+        {view==="dashboard" && <InvitacionAvisos yo={yo} isAdmin={isAdmin} />}
         {view==="dashboard" && <Dashboard temporadas={temporadas} saveTemporada={saveTemporada} rankings={rankings} rounds={yearRounds} nav={nav} annual={year===2025?ANNUAL_2025:null} players={players} year={year} hcp2026={hcpYear} isAdmin={isAdmin} palmares={palmares} picado={picado} pendingIndex={indiceVisible} movimiento={movimiento}
           salidas={salidas} enVivo={enVivo} guardarSalida={guardarSalida} guardarVivo={guardarVivo} allRounds={rounds} objeciones={objeciones} />}
         {view==="ranking" && <RankingView rankings={rankings} nav={nav} year={year} hcpData={hcpYear} movimiento={movimiento} rounds={yearRounds} />}
@@ -1515,7 +1730,7 @@ export default function App() {
         {view==="manual" && !isAdmin && <PlayerPhotoUpload salidas={salidas} players={players} enviarTarjetas={enviarTarjetas} yearRounds={yearRounds} allRounds={rounds} nav={nav} pendingIndex={indiceVisible}
           enVivo={enVivo} guardarVivo={guardarVivo} hcpData={hcpYear} enviarSolicitudes={enviarSolicitudes} />}
         {view==="quien" && <QuienEres players={players} actual={yo} onElegir={(id) => { elegirYo(id); volver(); }} />}
-        {view==="mas" && <MasView nav={nav} yoNombre={players.find(p => p.id === yo)?.name} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
+        {view==="mas" && <MasView nav={nav} yo={yo} yoNombre={players.find(p => p.id === yo)?.name} isAdmin={isAdmin} letra={letra} setLetra={setLetra} onLogout={handleLogout} resumen={`${players.length} jugadores · ${yearRounds.length} rondas en ${year}`} />}
         {view==="picado" && <CopaPicado players={players} allRounds={rounds} hcp2026={hcpYear} picado={picado} isAdmin={isAdmin} initialYear={year} savePicado={savePicado} />}
         {view==="reglamento" && <Reglamento hcp2026={hcp2026} saveHcp2026={saveHcp2026} isAdmin={isAdmin} year={year} temporada={temporadas[year]} />}
         {view==="settings" && isAdmin && <Settings players={players} savePlayers={savePlayers} rounds={rounds} saveRounds={saveRounds} hcp2026={hcp2026} saveHcp2026={saveHcp2026} photoIndex={photoIndex} adminPin={adminPin} saveAdminPin={saveAdminPin} temporadas={temporadas} saveTemporada={saveTemporada} hcpPorAnio={hcpPorAnio} />}
@@ -1554,6 +1769,7 @@ function nombreBreve(name = "", otros = []) {
 // Un solo set de íconos de trazo para la navegación. Heredan el color del texto (currentColor).
 const ICONOS = {
   inicio: <><path d="M3.5 11.5 12 4l8.5 7.5" /><path d="M5.5 10v9.5h13V10" /><path d="M10 19.5v-5h4v5" /></>,
+  campana: <><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z" /><path d="M10 21h4" /><path d="M12 3v2" /></>,
   ranking: <><path d="M8 4h8v5a4 4 0 0 1-8 0V4z" /><path d="M8 6H5v1a3 3 0 0 0 3 3" /><path d="M16 6h3v1a3 3 0 0 1-3 3" /><path d="M12 13v4" /><path d="M8.5 20h7" /><path d="M10 17h4" /></>,
   rondas: <><rect x="4" y="5.5" width="16" height="14.5" rx="2" /><path d="M4 10h16" /><path d="M8.5 3.5v4" /><path d="M15.5 3.5v4" /></>,
   tarjeta: <><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M12 8.5v7" /><path d="M8.5 12h7" /></>,
@@ -1608,7 +1824,7 @@ const SUB_MAS = ["players", "stats", "compare", "picado", "reglamento", "setting
 const raizDe = (v, actual) => TABS_RAIZ.includes(v) ? v : SUB_MAS.includes(v) ? "mas" : actual;
 
 // "Más": pantalla completa con filas grandes (antes era un panel lateral)
-function MasView({ nav, yoNombre, isAdmin, letra, setLetra, onLogout, resumen }) {
+function MasView({ nav, yo, yoNombre, isAdmin, letra, setLetra, onLogout, resumen }) {
   const filas = [
     ["picado", "picado", "Copa del Picado", "El torneo de fin de año"],
     ["players", "jugadores", "Jugadores", "Lista alfabética y ficha de cada uno"],
@@ -1635,6 +1851,7 @@ function MasView({ nav, yoNombre, isAdmin, letra, setLetra, onLogout, resumen })
           </button>
         ))}
       </div>
+      <AvisosCard yo={yo} isAdmin={isAdmin} />
       <div style={S.card}>
         <Banda>Tamaño de letra</Banda>
         <div style={{ display: "flex", gap: 10 }}>
@@ -2837,6 +3054,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const publicar = () => ejecutar(async () => {
     const id = "sal" + Date.now();
     await guardarSalida(id, { id, date: form.date, ...(horaCorta(form.hora) ? { hora: form.hora } : {}), ...(form.amistoso ? { amistoso: true } : {}), playerIds: form.sel, creadoPor: yo || (isAdmin ? "admin" : ""), creadoAt: new Date().toISOString() });
+    mandarAviso("salida", id);
     setForm(null);
   });
   const sumarme = (s) => ejecutar(() => guardarSalida(`${s.id}/cambios/${yo}`, "in"));
@@ -2847,7 +3065,7 @@ function SalidasInicio({ salidas, players, guardarSalida, isAdmin, clima, year }
   const btnChico = { ...S.btn, ...S.btnS, padding: "8px 14px", minHeight: 44, fontSize: 15.5 };
   const btnFila = { ...btnChico, flex: "1 1 0", minWidth: 0, maxWidth: 240, padding: "8px 6px", textAlign: "center", justifyContent: "center", whiteSpace: "nowrap" };
   return (
-    <div style={{ ...S.card, padding: "12px 14px" }}>
+    <div id="salidas" style={{ ...S.card, padding: "12px 14px" }}>
       <Banda px={14} py={12} mb={0}>Salidas agendadas</Banda>
       {aviso && <div role="alert" style={{ marginTop: 8, padding: "8px 12px", borderRadius: 8, backgroundColor: "#fef2f2", border: "1px solid #e0b4ae", color: "#991b1b", fontSize: 15.5, fontWeight: 600 }}>{aviso}</div>}
       {form && (
@@ -6234,6 +6452,7 @@ function ManualEntry({players, allRounds, yearRounds, saveRounds, nav, pending, 
       });
 
       await saveRounds(updatedRounds, { estricto: true });
+      destinos.forEach(d => mandarAviso("cargada", d.roundId, { pids: d.pids }));
 
       if (photo) {
         const photoForDB = await compressPhotoForDB(photo);
