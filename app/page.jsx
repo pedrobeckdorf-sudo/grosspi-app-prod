@@ -5326,7 +5326,7 @@ function TecladoTarjeta({ sel, grid, onSet, nameOf, etiqueta, resumen, onListo, 
       {bloque(0)}
       {bloque(9)}
       {resumen}
-      <div style={{ position: "sticky", bottom: 0, backgroundColor: "#eef0f2", padding: "8px 0 10px", borderTop: "1px solid #d5dae0", zIndex: 5 }} className="teclado-tarjeta">
+      <div style={{ position: "sticky", bottom: 0, backgroundColor: "#eef0f2", padding: "8px 0 10px", borderTop: "1px solid #d5dae0", zIndex: 5 }} className="teclado-tarjeta pie-fijo">
         <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
           {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} aria-label={`${k} golpes`} onClick={() => tecla(k)}>{marcaTecla(k)}</button>)}
           <button style={kb} onClick={() => tecla(11)}>11</button>
@@ -8412,7 +8412,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
             );
           })}
         </div>
-        <div style={{ position: "sticky", bottom: 0, padding: "10px 0 12px", background: "linear-gradient(transparent, #eef0f2 30%)" }}>
+        <div className="pie-fijo" style={{ position: "sticky", bottom: 0, padding: "10px 0 12px", background: "linear-gradient(transparent, #eef0f2 30%)" }}>
           {sel.some(pid => scoresEd[pid]) && <div style={{ fontSize: 12, color: "#92400e", backgroundColor: "#fffbeb", border: "1px solid #ead9a8", borderRadius: 8, padding: "7px 10px", marginBottom: 8 }}>
             {sel.filter(pid => scoresEd[pid]).map(nameOf).join(", ")} ya {sel.filter(pid => scoresEd[pid]).length > 1 ? "tienen" : "tiene"} tarjeta: se corrige la existente.</div>}
           <button style={{ ...S.btn, ...S.btnP, width: "100%", padding: "15px 18px", fontSize: 16, opacity: sel.length ? 1 : 0.4 }} disabled={!sel.length}
@@ -8496,7 +8496,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
             </div>
           ))}
         </div>
-        <div style={{ position: "sticky", bottom: 0, backgroundColor: "#eef0f2", padding: "8px 0 10px", borderTop: "1px solid #d5dae0", zIndex: 5 }}>
+        <div className="pie-fijo" style={{ position: "sticky", bottom: 0, backgroundColor: "#eef0f2", padding: "8px 0 10px", borderTop: "1px solid #d5dae0", zIndex: 5 }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => <button key={k} style={kb} onClick={() => tecla(k)}>{k}</button>)}
             <button style={kb} onClick={() => tecla(11)}>11</button>
@@ -8548,7 +8548,7 @@ function PicadoCarga({ year, ed, players, hcpFor, top3, initialPids, savePicado,
           );
         })}
         {aviso && <div style={{ fontSize: 13, color: "#991b1b", fontWeight: 600, marginBottom: 8 }}>{aviso}</div>}
-        <div style={{ display: "flex", gap: 10, position: "sticky", bottom: 0, padding: "10px 0 12px", backgroundColor: "#eef0f2" }}>
+        <div className="pie-fijo" style={{ display: "flex", gap: 10, position: "sticky", bottom: 0, padding: "10px 0 12px", backgroundColor: "#eef0f2" }}>
           <button style={{ ...S.btn, ...S.btnS, padding: "14px 18px", fontSize: 14 }} onClick={() => setSt(s => ({ ...s, step: 2 }))}>← Corregir</button>
           <button style={{ ...S.btn, ...S.btnP, flex: 1, padding: "14px 18px", fontSize: 16, opacity: completos && !saving ? 1 : 0.4 }}
             disabled={!completos || saving} onClick={guardarTarjeta}>{saving ? "Guardando…" : "💾 Guardar tarjeta"}</button>
@@ -8684,6 +8684,17 @@ if (typeof document !== "undefined") {
     .adjunta-sticky { top: 64px !important; }
     body.cargando .grosspi-bottomnav { display: none !important; }
     body.cargando main { padding-bottom: 16px !important; }
+  }
+
+  /* iPhone sin botón de inicio, abierta como app: la barra negra del sistema va sobre los últimos 13 px de la
+     pantalla. El iPhone no informa ese margen aquí, así que se deja fijo (los de botón, más anchos, no entran) */
+  @supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone) and (max-width: 768px) and (max-aspect-ratio: 1/2) {
+      .grosspi-bottomnav button { padding-bottom: 17px !important; min-height: 74px !important; }
+      main { padding-bottom: 112px !important; }
+      body.cargando main { padding-bottom: 20px !important; }
+      body.cargando .pie-fijo { padding-bottom: 18px !important; }
+    }
   }
 
   button:hover { opacity: 0.88; }
